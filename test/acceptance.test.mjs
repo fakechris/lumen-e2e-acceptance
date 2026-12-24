@@ -650,6 +650,47 @@ test("v2.3.1 stageProgress emits per-stage percentages across recon/probe/polish
   }
 });
 
+test("v2.3.2 preserves refuted->proven across re-run and tracks stageHistory loop-backs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-v232-"));
+  try {
+    const live = new LiveProgressTracker(dir, { enabled: true, title: "Loop History", registry: false });
+    live.stageStart("run", "Round 1");
+    live.recordAssertion({ id: "B179", scenarioId: "S1", fact: "Link clickable", passed: true, falsifiability: "declared" });
+    live.stageEnd("run", "done", "1 pass");
+
+    live.stageStart("probe", "Round 1 probe");
+    live.recordProbeMutation("m3", { falsifiedAssertions: [], survivedAssertions: ["B179"] });
+    live.stageEnd("probe", "failed", "1 refuted");
+
+    live.stageStart("polish", "Round 1 polish");
+    live.stageEnd("polish", "done", "10s->8s");
+
+    // Loop back to run (Round 2) — recordAssertion passes "declared" which must NOT clobber "refuted"!
+    live.stageStart("run", "Round 2");
+    live.recordAssertion({ id: "B179", scenarioId: "S1", fact: "Link clickable", passed: true, falsifiability: "declared" });
+    live.stageEnd("run", "done", "1 pass");
+
+    // Round 2 probe falsifies B179 -> must emit refuted_to_proven & set fixed = true!
+    live.stageStart("probe", "Round 2 probe");
+    live.recordProbeMutation("m3", { falsifiedAssertions: ["B179"], survivedAssertions: [] });
+    live.stageEnd("probe", "done", "1 proven");
+
+    const st = JSON.parse(readFileSync(live.statePath, "utf8"));
+    assert.equal(st.assertions.B179.falsifiability, "proven");
+    assert.equal(st.assertions.B179.fixed, true);
+    assert.ok(st.transitions.some((t) => t.id === "B179" && t.change === "refuted_to_proven"));
+    assert.equal(st.stages.run.visits, 2);
+    assert.equal(st.stages.probe.visits, 2);
+    assert.deepEqual(st.stageHistory.map((h) => h.stage), ["run", "probe", "polish", "run", "probe"]);
+
+    const html = readFileSync(live.htmlPath, "utf8");
+    assert.ok(html.includes("stageHistoryBar"));
+    assert.ok(html.includes("shotFallback"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Full hermetic E2E smoke pipeline reaches PASS (exitCode 0) with polished video & HTML report", async () => {
   const dir = mkdtempSync(join(tmpdir(), "e2e-full-smoke-"));
   try {
