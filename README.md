@@ -7,6 +7,7 @@
 **Stop letting coding agents rubber-stamp their own UI work.**
 
 [![CI](https://github.com/fakechris/lumen-e2e-acceptance/actions/workflows/ci.yml/badge.svg)](https://github.com/fakechris/lumen-e2e-acceptance/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/%40lumenopen%2Fe2e-acceptance?color=0ea5e9)](https://www.npmjs.com/package/@lumenopen/e2e-acceptance)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-38bdf8.svg)](https://nodejs.org)
 [![Agents](https://img.shields.io/badge/Skill-Claude%20Code%20%7C%20Codex%20%7C%20Cursor%20%7C%20Antigravity%20%7C%20OpenClaw-818cf8.svg)](#installation)
@@ -108,12 +109,12 @@ ln -sfn /path/to/lumen-e2e-acceptance ~/.gemini/config/plugins/e2e-acceptance
 #### Standalone CLI (`e2e-accept`)
 
 ```bash
-git clone https://github.com/fakechris/lumen-e2e-acceptance.git
-cd lumen-e2e-acceptance
-npm install && npm link
+# Install from npm
+npm install -g @lumenopen/e2e-acceptance
 
-e2e-accept doctor
-e2e-accept smoke --out /tmp/e2e-smoke
+# Or run directly without global install
+npx @lumenopen/e2e-acceptance doctor
+npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 ```
 
 ---

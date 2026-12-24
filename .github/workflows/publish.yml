@@ -1,0 +1,60 @@
+name: Publish Package & Skill
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-npm:
+    name: Publish @lumenopen/e2e-acceptance to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Ensure npm >= 11.5 for OIDC Trusted Publishing
+        run: npm install -g npm@latest && npm --version
+
+      - name: Audit tarball contents
+        run: npm pack --dry-run
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish --access public --provenance
+          else
+            # Clear placeholder auth line so npm uses GitHub OIDC Trusted Publishing
+            rm -f ~/.npmrc "$NPM_CONFIG_USERCONFIG"
+            npm publish --access public --provenance --registry=https://registry.npmjs.org/
+          fi
+
+  publish-clawhub:
+    name: Publish skill to ClawHub (optional)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Publish to ClawHub if CLAWHUB_TOKEN is configured
+        env:
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+        run: |
+          if [ -z "$CLAWHUB_TOKEN" ]; then
+            echo "CLAWHUB_TOKEN not configured; skipping ClawHub publish."
+            exit 0
+          fi
+          npx -y clawhub@latest publish ./skills/e2e-acceptance --token "$CLAWHUB_TOKEN"

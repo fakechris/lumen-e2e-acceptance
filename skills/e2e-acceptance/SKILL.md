@@ -1,6 +1,6 @@
 ---
 name: e2e-acceptance
-description: "Run evidence-gated E2E BDD acceptance on a real running web or desktop-web UI, producing an annotated recording, falsifiability mutation proof, blind verification, native FFmpeg-polished video, and an interactive dual-layer HTML acceptance report. Use before merging, shipping, or signing off user-facing changes when unit tests or static screenshots are not enough."
+description: "Run evidence-gated real-UI E2E acceptance with annotated video, mutation falsifiability probes, blind review, and an interactive HTML report. Use before merging, releasing, or signing off user-facing UI changes."
 ---
 
 # Real-UI E2E Acceptance (v2)

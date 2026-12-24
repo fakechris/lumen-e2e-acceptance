@@ -4,6 +4,10 @@
   "description": "Self-contained E2E BDD acceptance skill & CLI: frozen requirement contracts, anti-slacking declarative specs, falsifiability mutation probes, blind verifier, native FFmpeg video polish, and dual-layer timeline HTML reports.",
   "license": "MIT",
   "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "homepage": "https://github.com/fakechris/lumen-e2e-acceptance#readme",
   "repository": {
     "type": "git",
