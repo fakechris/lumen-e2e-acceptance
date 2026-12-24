@@ -34,8 +34,9 @@ jobs:
           if [ -n "$NODE_AUTH_TOKEN" ]; then
             npm publish --access public --provenance
           else
-            # Clear placeholder auth line so npm uses GitHub OIDC Trusted Publishing
+            # Clear setup-node placeholder auth so npm >= 11.5 uses GitHub OIDC Trusted Publishing
             rm -f ~/.npmrc "$NPM_CONFIG_USERCONFIG"
+            unset NODE_AUTH_TOKEN NPM_CONFIG_USERCONFIG
             npm publish --access public --provenance --registry=https://registry.npmjs.org/
           fi
 
