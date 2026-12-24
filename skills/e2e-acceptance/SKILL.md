@@ -9,7 +9,13 @@ Verify user-facing behavior end-to-end on a real isolated application instance w
 
 ## CLI Resolution
 
-Invoke `e2e-accept` if installed on `PATH`, or run `node <this-skill-dir>/scripts/e2e-accept.mjs` directly. All subcommands below use `E2E_ACCEPT` to denote whichever entrypoint resolves.
+Use the first command available below and assign it to `E2E_ACCEPT` for all subsequent steps:
+
+1. `e2e-accept` (if installed globally via `npm install -g @lumenopen/e2e-acceptance`)
+2. `npx -y @lumenopen/e2e-acceptance` (zero-install published CLI; works everywhere with Node ≥ 22)
+3. `node <this-skill-dir>/scripts/e2e-accept.mjs` (auto-routes to local repo `src/cli.mjs`, PATH `e2e-accept`, or `npx -y @lumenopen/e2e-acceptance`)
+
+Do **not** fall back to legacy v1 `tools/e2e-acceptance` scripts found in other repositories — they lack v2 contracts, mutation probes, and gates.
 
 ## Hard Rules
 
