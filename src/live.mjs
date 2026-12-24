@@ -316,6 +316,7 @@ export class LiveProgressTracker {
     this.registryPath = join(getRunsDir(), `${this.runId}.json`);
     this.repo = repo || null;
     this.state = null;
+    this._lastFlushAt = 0;
 
     if (this.enabled) {
       mkdirSync(this.outDir, { recursive: true });
@@ -430,6 +431,7 @@ export class LiveProgressTracker {
     this.state.currentStage = stage;
     this.state.stages[stage] = {
       status: "running",
+      pct: 0,
       startedAt: now,
       updatedAt: now,
       message: String(message || ""),
@@ -441,6 +443,32 @@ export class LiveProgressTracker {
     this.flush();
   }
 
+  stageProgress(stage, { pct = null, message = "", currentItem = undefined, minFlushMs = 0 } = {}) {
+    if (!this.enabled) return;
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const prev = this.state.stages[stage] || { status: "running", startedAt: now };
+    const clampedPct =
+      pct !== null && Number.isFinite(Number(pct))
+        ? Math.max(0, Math.min(100, Math.round(Number(pct))))
+        : prev.pct ?? null;
+    this.state.stages[stage] = {
+      ...prev,
+      status: prev.status === "pending" ? "running" : prev.status,
+      ...(clampedPct !== null ? { pct: clampedPct } : {}),
+      updatedAt: now,
+      message: message ? String(message) : prev.message || "",
+    };
+    if (currentItem !== undefined) {
+      this.state.currentItem = currentItem ? String(currentItem) : null;
+    }
+    this.state.currentStage = stage;
+    if (minFlushMs > 0 && nowMs - this._lastFlushAt < minFlushMs) {
+      return;
+    }
+    this.flush();
+  }
+
   stageEnd(stage, status = "done", message = "") {
     if (!this.enabled) return;
     const now = new Date().toISOString();
@@ -448,6 +476,7 @@ export class LiveProgressTracker {
     this.state.stages[stage] = {
       ...prev,
       status,
+      pct: 100,
       updatedAt: now,
       message: String(message || prev.message || ""),
     };
@@ -567,6 +596,15 @@ export class LiveProgressTracker {
       scItem.updatedAt = now;
     }
 
+    const totalFromTodo = (this.state.todo || []).reduce((n, t) => n + (t.total || 0), 0);
+    const doneCnt = Object.keys(this.state.assertions).length;
+    const totalCnt = Math.max(doneCnt, totalFromTodo);
+    if (totalCnt > 0 && this.state.stages.run) {
+      this.state.stages.run.pct = Math.round((doneCnt / totalCnt) * 100);
+      this.state.stages.run.message = `${doneCnt}/${totalCnt} assertions`;
+      this.state.stages.run.updatedAt = now;
+    }
+
     this.flush();
   }
 
@@ -682,7 +720,8 @@ export class LiveProgressTracker {
 
   flush() {
     if (!this.enabled || !this.state) return;
-    this.state.updatedAt = new Date().toISOString();
+    this._lastFlushAt = Date.now();
+    this.state.updatedAt = new Date(this._lastFlushAt).toISOString();
     atomicWrite(this.statePath, `${JSON.stringify(this.state, null, 2)}\n`);
     atomicWrite(this.htmlPath, renderLiveReportHtml(this.state));
     if (this.useRegistry) {
@@ -739,8 +778,13 @@ ${metaRefresh}
   .stage.running { border-color: var(--accent); background: rgba(56,189,248,0.1); }
   .stage.done { border-color: rgba(34,197,94,0.45); }
   .stage.failed { border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.08); }
-  .stage .sname { font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+  .stage .sname { font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+  .stage .spct { font: 600 10px/1 ui-monospace, monospace; color: var(--muted); }
   .stage .smsg { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stage-bar { height: 3px; border-radius: 999px; background: var(--panel-2); overflow: hidden; margin-top: 5px; }
+  .stage-bar > div { height: 100%; background: var(--accent); transition: width .25s ease; }
+  .stage.done .stage-bar > div { background: var(--pass); }
+  .stage.failed .stage-bar > div { background: var(--fail); }
   .progress-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .bar-bg { height: 10px; border-radius: 999px; background: var(--panel-2); overflow: hidden; display: flex; }
   .bar-pass { background: var(--pass); }
@@ -996,7 +1040,10 @@ function render(st) {
   document.getElementById('stagesBar').innerHTML = STAGES.map(name => {
     const info = st.stages?.[name] || { status: 'pending', message: '' };
     const icon = info.status === 'done' ? '✓' : info.status === 'failed' ? '✕' : info.status === 'running' ? '●' : '○';
-    return '<div class="stage ' + esc(info.status) + '"><div class="sname">' + icon + ' ' + esc(name) + '</div><div class="smsg">' + esc(info.message || info.status) + '</div></div>';
+    const pct = typeof info.pct === 'number' ? info.pct : (info.status === 'done' ? 100 : info.status === 'pending' ? 0 : null);
+    const pctHtml = pct !== null && (info.status === 'running' || info.status === 'failed') ? '<span class="spct">' + pct + '%</span>' : '';
+    const barHtml = pct !== null ? '<div class="stage-bar"><div style="width:' + pct + '%"></div></div>' : '';
+    return '<div class="stage ' + esc(info.status) + '"><div class="sname"><span>' + icon + ' ' + esc(name) + '</span>' + pctHtml + '</div><div class="smsg" title="' + esc(info.message || info.status) + '">' + esc(info.message || info.status) + '</div>' + barHtml + '</div>';
   }).join('');
 
   const alist = Object.values(st.assertions || {});
@@ -1136,6 +1183,9 @@ async function refreshSwitcher() {
 render(STATE);
 
 if (location.protocol.startsWith('http')) {
+  // Remove meta-refresh on HTTP so the page never hard-reloads (closing open drawers or resetting video playback)
+  const mr = document.querySelector('meta[data-live-refresh]');
+  if (mr) mr.remove();
   refreshSwitcher();
   const timer = setInterval(async () => {
     try {
@@ -1331,6 +1381,18 @@ function serveFileFromRoot(req, res, rootDir, relPath) {
   }
   const stat = statSync(full);
   const ct = MIME_MAP[extname(full).toLowerCase()] || "application/octet-stream";
+  if (basename(full) === "live-report.html") {
+    // Strip meta-refresh over HTTP so the 1.5s fetch() poller handles updates without hard-reloading open drawers/videos
+    const html = readFileSync(full, "utf8").replace(/<meta[^>]*data-live-refresh="1"[^>]*>\s*/i, "");
+    const buf = Buffer.from(html, "utf8");
+    res.writeHead(200, {
+      "content-type": ct,
+      "content-length": buf.length,
+      "cache-control": "no-store",
+    });
+    res.end(buf);
+    return;
+  }
   const range = req.headers.range;
   if (range && ct.startsWith("video/")) {
     const m = /bytes=(\d*)-(\d*)/.exec(range);

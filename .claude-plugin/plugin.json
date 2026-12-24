@@ -1,6 +1,6 @@
 {
   "name": "e2e-acceptance",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Self-contained E2E BDD acceptance harness with frozen contracts, anti-slacking declarative specs, falsifiability mutation probes, blind verifier, native FFmpeg video polish, and interactive HTML reports.",
   "author": {
     "name": "LumenOpen Contributors"

@@ -82,12 +82,33 @@ export async function runProbes({
     : [...byMut.keys()];
 
   const totalScenarios = (spec.scenarios || []).length;
+  const totalMutations = Math.max(1, requestedMutations.length);
   const cache = noCache ? {} : loadProbeCache(outDir);
   const mutationResults = {};
 
-  for (const mut of requestedMutations) {
+  for (let mIdx = 0; mIdx < requestedMutations.length; mIdx++) {
+    const mut = requestedMutations[mIdx];
     const targets = byMut.get(mut) || [];
     const targetIds = targets.map((t) => t.id);
+    const targetSet = new Set(targetIds);
+    const seenTargetIds = new Set();
+    const tMutStart = Date.now();
+    const reportMutProgress = ({ assertion = null, scenarioId = "" } = {}, force = false) => {
+      if (!liveTracker?.stageProgress) return;
+      if (assertion?.id && targetSet.has(assertion.id)) {
+        seenTargetIds.add(assertion.id);
+      }
+      const frac = targetIds.length > 0 ? seenTargetIds.size / targetIds.length : 1;
+      const pct = Math.round(((mIdx + frac) / totalMutations) * 100);
+      const elapsedSec = Math.round((Date.now() - tMutStart) / 1000);
+      liveTracker.stageProgress("probe", {
+        pct,
+        message: `${mut} (${mIdx + 1}/${totalMutations}) · ${seenTargetIds.size}/${targetIds.length} targets`,
+        currentItem: `${mut} (${mIdx + 1}/${totalMutations})${scenarioId ? ` · ${scenarioId}` : ""} · ${seenTargetIds.size}/${targetIds.length} targets · ${elapsedSec}s`,
+        minFlushMs: force ? 0 : 350,
+      });
+    };
+
     if (targetIds.length === 0) {
       mutationResults[mut] = {
         mutation: mut,
@@ -100,6 +121,7 @@ export async function runProbes({
         scenariosExecuted: 0,
         scenariosTotal: totalScenarios,
       };
+      reportMutProgress({}, true);
       continue;
     }
     const resolvedBaseUrl = baseUrl || spec.probeConfig?.m1?.baseUrl || null;
@@ -108,10 +130,11 @@ export async function runProbes({
     if (!noCache && cache[cacheKey]) {
       mutationResults[mut] = { ...cache[cacheKey], cached: true };
       if (liveTracker) liveTracker.recordProbeMutation(mut, mutationResults[mut]);
+      reportMutProgress({}, true);
       continue;
     }
 
-    const tMutStart = Date.now();
+    reportMutProgress({}, true);
     if (mut === "m1") {
       if (!resolvedBaseUrl) {
         mutationResults.m1 = {
@@ -136,6 +159,7 @@ export async function runProbes({
         captureArtifacts: false,
         baseUrlOverride: resolvedBaseUrl,
         stopAfterAssertionIds: targetIds,
+        onAssertionChecked: reportMutProgress,
         headless,
       });
       const falsified = [];
@@ -172,6 +196,7 @@ export async function runProbes({
         recordVideo: false,
         captureArtifacts: false,
         stopAfterAssertionIds: targetIds,
+        onAssertionChecked: reportMutProgress,
         headless,
         contextSetup: async ({ context }) => {
           if (hasIntegrityTargets) {
@@ -229,6 +254,7 @@ export async function runProbes({
         recordVideo: false,
         captureArtifacts: false,
         stopAfterAssertionIds: targetIds,
+        onAssertionChecked: reportMutProgress,
         headless,
         beforeExpectHook: async ({ page, exp, resolveLocator }) => {
           if (!targetIdSet.has(exp.id)) return;
@@ -314,6 +340,7 @@ export async function runProbes({
         recordVideo: false,
         captureArtifacts: false,
         stopAfterAssertionIds: targetIds,
+        onAssertionChecked: reportMutProgress,
         seedMode: "empty",
         headless,
         contextSetup: async ({ context }) => {

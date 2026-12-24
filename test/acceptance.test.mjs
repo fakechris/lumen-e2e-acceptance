@@ -614,10 +614,10 @@ test("v2.3 live-report.html interactive Scenarios & Todo drawer stays open and u
     await page.waitForSelector("#todoDrawer.open");
     assert.ok((await page.innerText("#drBody")).includes("empty"));
 
-    // Mutate state in background (red -> green) while drawer stays open!
+    // Mutate state in background (red -> green) while drawer stays open (wait >3s to prove no meta-refresh reload!)
     live.stageStart("run", "Round 2");
     live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Draft saved", passed: true, actual: "hello", expected: "hello" });
-    await page.waitForTimeout(2100);
+    await page.waitForTimeout(3800);
 
     // Drawer must still be open AND display the updated green actual value!
     assert.equal(await page.evaluate(() => document.getElementById("todoDrawer").classList.contains("open")), true);
@@ -627,6 +627,25 @@ test("v2.3 live-report.html interactive Scenarios & Todo drawer stays open and u
   } finally {
     await browser.close();
     await new Promise((r) => srv.server.close(r));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.3.1 stageProgress emits per-stage percentages across recon/probe/polish cards", () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-stage-prog-"));
+  try {
+    const live = new LiveProgressTracker(dir, { enabled: true, title: "Stage Progress", registry: false });
+    live.stageStart("probe", "m2..m3");
+    live.stageProgress("probe", { pct: 48, message: "m2 (1/2) · 3/6 targets", currentItem: "m2 · S2" });
+    live.stageStart("polish", "Building polish plan");
+    live.stageProgress("polish", { pct: 62, message: "Encoding 68% (12.0s/18.0s)" });
+    const st = JSON.parse(readFileSync(live.statePath, "utf8"));
+    assert.equal(st.stages.probe.pct, 48);
+    assert.equal(st.stages.polish.pct, 62);
+    const html = readFileSync(live.htmlPath, "utf8");
+    assert.ok(html.includes("stage-bar"));
+    assert.ok(html.includes("Encoding 68%"));
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

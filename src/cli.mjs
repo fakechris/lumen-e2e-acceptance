@@ -34,7 +34,7 @@ import {
   listRegisteredRuns,
   startLiveServer,
 } from "./live.mjs";
-import { polishRecording } from "./polish.mjs";
+import { polishRecordingAsync } from "./polish.mjs";
 import { applyProbesToReport, runProbes } from "./probe.mjs";
 import { executeSpec, runRecon } from "./recorder.mjs";
 import { renderReportHtml } from "./report-html.mjs";
@@ -246,6 +246,9 @@ export async function runCli(argv) {
       outPath,
       headless: flags.headed !== true,
       timeoutMs: Number(flags.timeout) || 15000,
+      onProgress: live.enabled
+        ? ({ pct, message, currentItem }) => live.stageProgress("recon", { pct, message, currentItem })
+        : null,
     });
     if (live.enabled) {
       live.stageEnd(
@@ -322,8 +325,8 @@ export async function runCli(argv) {
     let reportObj = execOut.report;
     let polishInfo = null;
     if (flags.polish && execOut.videoPath) {
-      if (live.enabled) live.stageStart("polish", "Polishing recording with native FFmpeg");
-      polishInfo = polishRecording({
+      if (live.enabled) live.stageStart("polish", "Building polish plan");
+      polishInfo = await polishRecordingAsync({
         dir: outDir,
         idleSpeed: parseOptionalNumber(flags["idle-speed"], 4.0),
         enableZoom: flags["no-zoom"] !== true,
@@ -331,6 +334,9 @@ export async function runCli(argv) {
         maxZooms: parseOptionalNumber(flags["max-zooms"], 12),
         minZoomGapMs: parseOptionalNumber(flags["min-zoom-gap"], 2500),
         crf: parseOptionalNumber(flags.crf, 25),
+        onProgress: live.enabled
+          ? ({ pct, message }) => live.stageProgress("polish", { pct, message, currentItem: message, minFlushMs: 250 })
+          : null,
       });
       if (polishInfo.updatedReport) reportObj = polishInfo.updatedReport;
       if (live.enabled) {
@@ -531,9 +537,9 @@ export async function runCli(argv) {
     });
 
     const live = makeLive(outDir, flags);
-    if (live.enabled) live.stageStart("polish", "Polishing recording with native FFmpeg");
+    if (live.enabled) live.stageStart("polish", "Building polish plan");
 
-    const res = polishRecording({
+    const res = await polishRecordingAsync({
       dir: outDir,
       videoIn: flags.video ? String(flags.video) : null,
       videoOut: flags["video-out"] ? String(flags["video-out"]) : null,
@@ -547,6 +553,9 @@ export async function runCli(argv) {
       minZoomGapMs: parseOptionalNumber(flags["min-zoom-gap"], 2500),
       extraRedactions,
       planPath: flags.plan ? String(flags.plan) : null,
+      onProgress: live.enabled
+        ? ({ pct, message }) => live.stageProgress("polish", { pct, message, currentItem: message, minFlushMs: 250 })
+        : null,
     });
 
     if (live.enabled) {
@@ -821,8 +830,8 @@ export async function runCli(argv) {
     }
 
     if (flags.polish && execOut.videoPath) {
-      if (live.enabled) live.stageStart("polish", "Polishing recording with native FFmpeg");
-      const pol = polishRecording({
+      if (live.enabled) live.stageStart("polish", "Building polish plan");
+      const pol = await polishRecordingAsync({
         dir: outDir,
         idleSpeed: parseOptionalNumber(flags["idle-speed"], 4.0),
         enableZoom: flags["no-zoom"] !== true,
@@ -830,6 +839,9 @@ export async function runCli(argv) {
         maxZooms: parseOptionalNumber(flags["max-zooms"], 12),
         minZoomGapMs: parseOptionalNumber(flags["min-zoom-gap"], 2500),
         crf: parseOptionalNumber(flags.crf, 25),
+        onProgress: live.enabled
+          ? ({ pct, message }) => live.stageProgress("polish", { pct, message, currentItem: message, minFlushMs: 250 })
+          : null,
       });
       if (pol.updatedReport) report = pol.updatedReport;
       if (live.enabled) {

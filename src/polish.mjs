@@ -14,7 +14,7 @@
  *   - Exact piecewise-linear timestamp remapping (`remapReportToPolishedTimeline`) so `report.json`
  *     and `report.html` dual-layer timeline ticks stay millisecond-accurate on the edited video!
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -498,7 +498,7 @@ export function detectVideoFreezes(videoPath, ffmpegPath = findFfmpeg()) {
   }
 }
 
-export function polishRecording({
+function buildPolishArgsAndMeta({
   dir,
   videoIn = null,
   videoOut = null,
@@ -657,34 +657,117 @@ export function polishRecording({
         ? ["-loop", "0"]
         : ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", String(Math.max(16, Math.min(34, Number(crf) || 25)))];
 
-  execFileSync(
-    ffmpeg,
-    [...inputs, "-filter_complex", filterComplex, "-map", "[vout]", ...codecArgs, outPath],
-    { stdio: "ignore", timeout: 180000 },
-  );
-
-  const qc = detectVideoFreezes(outPath, ffmpeg);
-
-  // Automatically remap report.json timestamps onto the polished video clock!
-  let updatedReport = null;
-  if (report && dirname(outPath) === outDir && targetExt !== "gif") {
-    updatedReport = remapReportToPolishedTimeline(report, plan, basename(outPath));
-    writeFileSync(reportPath, `${JSON.stringify(updatedReport, null, 2)}\n`);
-  }
-
   return {
+    ffmpeg,
+    outDir,
+    reportPath,
+    report,
     sourceVideo,
-    polishedVideo: outPath,
-    planPath: savedPlanPath,
-    rawDurationMs: plan.rawDurationMs,
-    editedDurationMs: plan.editedDurationMs,
-    segments: plan.segments.length,
-    idleAccelerated: idleSegs.length,
-    zoomsApplied: plan.segments.filter((s) => s.kind === "zoom").length,
-    redactionsApplied: plan.redactions.length,
+    outPath,
+    targetExt,
+    plan,
+    savedPlanPath,
+    idleSegs,
+    ffmpegArgs: [...inputs, "-filter_complex", filterComplex, "-map", "[vout]", ...codecArgs, outPath],
+  };
+}
+
+function finalizePolishResult(ctx) {
+  const qc = detectVideoFreezes(ctx.outPath, ctx.ffmpeg);
+  let updatedReport = null;
+  if (ctx.report && dirname(ctx.outPath) === ctx.outDir && ctx.targetExt !== "gif") {
+    updatedReport = remapReportToPolishedTimeline(ctx.report, ctx.plan, basename(ctx.outPath));
+    writeFileSync(ctx.reportPath, `${JSON.stringify(updatedReport, null, 2)}\n`);
+  }
+  return {
+    sourceVideo: ctx.sourceVideo,
+    polishedVideo: ctx.outPath,
+    planPath: ctx.savedPlanPath,
+    rawDurationMs: ctx.plan.rawDurationMs,
+    editedDurationMs: ctx.plan.editedDurationMs,
+    segments: ctx.plan.segments.length,
+    idleAccelerated: ctx.idleSegs.length,
+    zoomsApplied: ctx.plan.segments.filter((s) => s.kind === "zoom").length,
+    redactionsApplied: ctx.plan.redactions.length,
     freezeCheck: qc,
     updatedReport,
   };
+}
+
+export function polishRecording(opts) {
+  const ctx = buildPolishArgsAndMeta(opts);
+  execFileSync(ctx.ffmpeg, ctx.ffmpegArgs, { stdio: "ignore", timeout: 180000 });
+  return finalizePolishResult(ctx);
+}
+
+/**
+ * Async variant emitting real-time FFmpeg `-progress pipe:1` percentage updates.
+ */
+export async function polishRecordingAsync({ onProgress = null, ...opts }) {
+  if (onProgress) onProgress({ pct: 5, message: "Building polish plan" });
+  const ctx = buildPolishArgsAndMeta(opts);
+  const zooms = ctx.plan.segments.filter((s) => s.kind === "zoom").length;
+  const totalSec = Math.max(0.5, ctx.plan.editedDurationMs / 1000);
+  if (onProgress) {
+    onProgress({
+      pct: 10,
+      message: `Encoding (${ctx.idleSegs.length} fast-fwd, ${zooms} zooms, ${ctx.plan.redactions.length} redacts)`,
+    });
+  }
+
+  await new Promise((resolveDone, rejectDone) => {
+    const proc = spawn(
+      ctx.ffmpeg,
+      ["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats", ...ctx.ffmpegArgs],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stderrTail = "";
+    let buf = "";
+    let lastEmit = 0;
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+      rejectDone(new Error("FFmpeg polish timed out after 180s"));
+    }, 180000);
+
+    proc.stderr?.on("data", (chunk) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-500);
+    });
+    proc.stdout?.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (line.startsWith("out_time_us=")) {
+          const us = Number.parseInt(line.slice("out_time_us=".length), 10);
+          if (Number.isFinite(us) && onProgress && Date.now() - lastEmit >= 300) {
+            lastEmit = Date.now();
+            const curSec = Math.min(totalSec, us / 1e6);
+            const pct = Math.min(88, Math.max(10, Math.round(10 + (curSec / totalSec) * 78)));
+            onProgress({
+              pct,
+              message: `Encoding ${Math.round((curSec / totalSec) * 100)}% (${curSec.toFixed(1)}s/${totalSec.toFixed(1)}s)`,
+            });
+          }
+        }
+      }
+    });
+    proc.once("error", (err) => { clearTimeout(timer); rejectDone(err); });
+    proc.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolveDone();
+      else rejectDone(new Error(`FFmpeg polish exited with code ${code}: ${stderrTail.trim()}`));
+    });
+  });
+
+  if (onProgress) onProgress({ pct: 92, message: "Running freezedetect & remapping report.html" });
+  const result = finalizePolishResult(ctx);
+  if (onProgress) {
+    onProgress({
+      pct: 100,
+      message: `${result.zoomsApplied} zoom(s), ${Math.round(result.rawDurationMs / 1000)}s→${Math.round(result.editedDurationMs / 1000)}s`,
+    });
+  }
+  return result;
 }
 
 export { extname };

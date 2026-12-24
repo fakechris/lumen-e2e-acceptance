@@ -171,7 +171,8 @@ function getByJsonPath(obj, pathExpr) {
   return cur;
 }
 
-export async function runRecon({ url, outPath, headless = true, timeoutMs = 15000 }) {
+export async function runRecon({ url, outPath, headless = true, timeoutMs = 15000, onProgress = null }) {
+  if (onProgress) onProgress({ pct: 10, message: "Launching browser", currentItem: url });
   const browser = await launchBrowser({ headless });
   try {
     const context = await browser.newContext({ viewport: { width: 1360, height: 860 } });
@@ -197,9 +198,12 @@ export async function runRecon({ url, outPath, headless = true, timeoutMs = 1500
       consoleErrors.push(err?.message || String(err));
     });
 
+    if (onProgress) onProgress({ pct: 35, message: "Opening page & waiting for network idle", currentItem: url });
     await page.goto(url, { waitUntil: "networkidle", timeout: timeoutMs }).catch(() =>
       page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs }),
     );
+
+    if (onProgress) onProgress({ pct: 75, message: "Scanning DOM controls & testIds", currentItem: url });
 
     const inventory = await page.evaluate(() => {
       const testIds = [...document.querySelectorAll("[data-testid]")]
@@ -266,6 +270,7 @@ export async function executeSpec({
   contextSetup = null,
   beforeExpectHook = null,
   stopAfterAssertionIds = null,
+  onAssertionChecked = null,
   liveTracker = null,
   seedMode = "normal",
   headless = true,
@@ -1284,6 +1289,7 @@ export async function executeSpec({
               scenarioAssertions.push(abortedAssertion);
               flatAssertions.push(abortedAssertion);
               if (remainingTargets) remainingTargets.delete(abortedAssertion.id);
+              if (onAssertionChecked) onAssertionChecked({ assertion: abortedAssertion, scenarioId: scenario.id, scenarioIndex: sIdx + 1, totalScenarios });
               if (liveTracker) liveTracker.recordAssertion(abortedAssertion);
             } else {
               const evaluated = await evaluateExpectation(exp, {
@@ -1296,6 +1302,7 @@ export async function executeSpec({
               scenarioAssertions.push(evaluated);
               flatAssertions.push(evaluated);
               if (remainingTargets) remainingTargets.delete(evaluated.id);
+              if (onAssertionChecked) onAssertionChecked({ assertion: evaluated, scenarioId: scenario.id, scenarioIndex: sIdx + 1, totalScenarios });
               if (liveTracker) liveTracker.recordAssertion(evaluated);
             }
           }

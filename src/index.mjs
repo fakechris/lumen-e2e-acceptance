@@ -69,6 +69,7 @@ export {
   encodeRgbaPng,
   mapVideoMsToEditedMs,
   polishRecording,
+  polishRecordingAsync,
   remapReportToPolishedTimeline,
   renderFastForwardBadgePng,
 } from "./polish.mjs";
