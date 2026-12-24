@@ -27,7 +27,13 @@ import {
   saveContract,
 } from "./contract.mjs";
 import { adjudicate } from "./gates.mjs";
-import { LiveProgressTracker, isLiveEnabled, startLiveServer } from "./live.mjs";
+import {
+  DEFAULT_STALE_MS,
+  LiveProgressTracker,
+  isLiveEnabled,
+  listRegisteredRuns,
+  startLiveServer,
+} from "./live.mjs";
 import { polishRecording } from "./polish.mjs";
 import { applyProbesToReport, runProbes } from "./probe.mjs";
 import { executeSpec, runRecon } from "./recorder.mjs";
@@ -78,6 +84,16 @@ function printJson(obj) {
 
 function makeLive(outDir, flags, title = null) {
   return new LiveProgressTracker(outDir, { enabled: isLiveEnabled(flags), title });
+}
+
+function liveMeta(live) {
+  if (!live?.enabled) return {};
+  const url = live.getLiveUrl();
+  return {
+    liveReportPath: live.htmlPath,
+    runId: live.runId,
+    ...(url ? { liveUrl: url } : {}),
+  };
 }
 
 function parseOptionalNumber(val, fallback) {
@@ -145,7 +161,7 @@ export async function runCli(argv) {
       hash: contract.hash,
       mustCount: contract.requirements.filter((r) => r.priority === "must").length,
       totalRequirements: contract.requirements.length,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -184,7 +200,7 @@ export async function runCli(argv) {
         stats: specRes.stats,
         errors: specRes.errors,
         warnings: specRes.warnings,
-        ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+        ...liveMeta(live),
       });
       process.exit(specRes.valid ? 0 : 2);
     }
@@ -207,7 +223,7 @@ export async function runCli(argv) {
     printJson({
       specPath: specOutPath,
       contractHash: loaded.contract.hash,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -245,7 +261,7 @@ export async function runCli(argv) {
       interactiveElements: recon.interactiveElements.length,
       observedApiCalls: recon.observedApiCalls.length,
       initialConsoleErrors: recon.initialConsoleErrors.length,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -349,7 +365,7 @@ export async function runCli(argv) {
       reportJsonPath: execOut.reportJsonPath,
       verdictPath,
       htmlPath,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
 
     if (reportObj.failed > 0) process.exit(1);
@@ -423,7 +439,7 @@ export async function runCli(argv) {
           },
         ]),
       ),
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -482,7 +498,7 @@ export async function runCli(argv) {
         reviewer: res.reviewer,
         gaps: res.gaps.length,
         suspicious: res.suspicious.length,
-        ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+        ...liveMeta(live),
       });
       process.exit(0);
     }
@@ -499,7 +515,7 @@ export async function runCli(argv) {
       expectedOutputPath: bundleOut.targetJsonPath,
       instruction:
         "Dispatch an independent blind subagent (without access to scenario.spec.mjs) to read verifier-prompt.md and write verifier.json, then run `e2e-accept judge`.",
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -561,7 +577,7 @@ export async function runCli(argv) {
       zoomsApplied: res.zoomsApplied,
       redactionsApplied: res.redactionsApplied,
       freezeCheck: res.freezeCheck,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(0);
   }
@@ -648,7 +664,7 @@ export async function runCli(argv) {
       reviewerNeedsToSee: verdict.reviewerNeedsToSee,
       verdictPath,
       htmlPath,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(verdict.exitCode);
   }
@@ -673,19 +689,43 @@ export async function runCli(argv) {
   }
 
   if (cmd === "progress") {
-    const outDir = resolve(String(flags.dir || flags.out || positionals[0] || "."));
-    mkdirSync(outDir, { recursive: true });
-    const live = new LiveProgressTracker(outDir, { enabled: true });
+    const staleMin = parseOptionalNumber(flags["stale-min"], Math.round(DEFAULT_STALE_MS / 60000));
+    const staleMs = Math.max(60000, staleMin * 60000);
+    if (flags.list) {
+      const runs = listRegisteredRuns({ staleMs });
+      printJson({ count: runs.length, staleMinutes: staleMin, runs });
+      process.exit(0);
+    }
+
+    const explicitDir = flags.dir || flags.out || positionals[0] || null;
     if (flags.serve) {
       const port = parseOptionalNumber(flags.port, 0);
       const host = String(flags.host || "127.0.0.1");
-      const { server, url, port: boundPort } = await startLiveServer({ dir: outDir, port, host });
+      let targetDir = null;
+      if (explicitDir) {
+        targetDir = resolve(String(explicitDir));
+        mkdirSync(targetDir, { recursive: true });
+        new LiveProgressTracker(targetDir, { enabled: true });
+      }
+      const { server, url, port: boundPort, mode } = await startLiveServer({
+        dir: targetDir,
+        port,
+        host,
+        staleMs,
+      });
       printJson({
+        mode,
         url,
         port: boundPort,
-        htmlPath: live.htmlPath,
-        statePath: live.statePath,
-        historyPath: live.historyPath,
+        staleMinutes: staleMin,
+        ...(targetDir
+          ? {
+              dir: targetDir,
+              htmlPath: join(targetDir, "live-report.html"),
+              statePath: join(targetDir, "live-state.json"),
+              historyPath: join(targetDir, "live-history.jsonl"),
+            }
+          : { activeRuns: listRegisteredRuns({ staleMs }).length }),
       });
       await new Promise((resolveDone) => {
         const stop = () => server.close(() => resolveDone());
@@ -694,8 +734,17 @@ export async function runCli(argv) {
       });
       process.exit(0);
     }
+
+    if (!explicitDir) {
+      const runs = listRegisteredRuns({ staleMs });
+      printJson({ count: runs.length, staleMinutes: staleMin, runs });
+      process.exit(0);
+    }
+    const outDir = resolve(String(explicitDir));
+    mkdirSync(outDir, { recursive: true });
+    const live = new LiveProgressTracker(outDir, { enabled: true });
     printJson({
-      htmlPath: live.htmlPath,
+      ...liveMeta(live),
       statePath: live.statePath,
       historyPath: live.historyPath,
     });
@@ -819,7 +868,7 @@ export async function runCli(argv) {
       counts: verdict.counts,
       qualitySignals: verdict.qualitySignals,
       htmlPath,
-      ...(live.enabled ? { liveReportPath: live.htmlPath } : {}),
+      ...liveMeta(live),
     });
     process.exit(verdict.exitCode);
   }
@@ -835,25 +884,26 @@ export async function runCli(argv) {
     process.exit(result.exitCode);
   }
 
-  console.log(`@lumenopen/e2e-acceptance v2.1 CLI (e2e-accept)
+  console.log(`@lumenopen/e2e-acceptance v2.2 CLI (e2e-accept)
 
 6-Stage Anti-Slacking E2E Acceptance Pipeline:
   e2e-accept doctor
-  e2e-accept contract   --request "<requirements>" [--cwd <repo>] [--pr <n>] [--live] --out <dir>
-  e2e-accept plan       --contract <dir>/contract.json [--recon <dir>/recon.json] [--live] --out <dir>
-  e2e-accept recon      --url <http://127.0.0.1:PORT> [--live] --out <dir>
-  e2e-accept run        --spec <dir>/scenario.spec.mjs --contract <dir>/contract.json --out <dir> [--polish] [--live]
-  e2e-accept probe      --spec <dir>/scenario.spec.mjs --out <dir> [--base-url <url>] [--live]
-  e2e-accept verifier   --dir <dir> [--mode bundle|api|validate] [--live]
-  e2e-accept polish     --dir <dir> [--idle-speed 4] [--zoom 1.35] [--max-zooms 12] [--crf 25] [--format mp4|webm|gif] [--live]
-  e2e-accept judge      --dir <dir> [--verifier <verifier.json|api|none>] [--prev-report <old.json>] [--live]
+  e2e-accept contract   --request "<requirements>" [--cwd <repo>] [--pr <n>] --out <dir>
+  e2e-accept plan       --contract <dir>/contract.json [--recon <dir>/recon.json] --out <dir>
+  e2e-accept recon      --url <http://127.0.0.1:PORT> --out <dir>
+  e2e-accept run        --spec <dir>/scenario.spec.mjs --contract <dir>/contract.json --out <dir> [--polish]
+  e2e-accept probe      --spec <dir>/scenario.spec.mjs --out <dir> [--base-url <url>]
+  e2e-accept verifier   --dir <dir> [--mode bundle|api|validate]
+  e2e-accept polish     --dir <dir> [--idle-speed 4] [--zoom 1.35] [--max-zooms 12] [--crf 25] [--format mp4|webm|gif]
+  e2e-accept judge      --dir <dir> [--verifier <verifier.json|api|none>] [--prev-report <old.json>]
   e2e-accept report     --dir <dir> [--video <file>]
-  e2e-accept progress   --dir <dir> [--serve] [--port 0]
-  e2e-accept verify-all --spec <spec.mjs> --contract <contract.json> --out <dir> [--polish] [--live]
+  e2e-accept progress   [--serve] [--port 0] [--list] [--dir <dir>] [--stale-min 60]
+  e2e-accept verify-all --spec <spec.mjs> --contract <contract.json> --out <dir> [--polish]
   e2e-accept smoke      [--out <dir>]
 
 Options:
-  --live (or E2E_LIVE=1)  Opt-in live visual dashboard (live-report.html, live-state.json, live-history.jsonl)
+  --no-live / E2E_LIVE=0  Disable default-on live dashboard & run registry writes
+  --stale-min <N>         Mark idle running runs as stale after N minutes (default: 60)
   --max-zooms <N>         Cap camera zoom windows in polish (default: 12; prioritizes fail/refuted/negative/error)
   --min-zoom-gap <ms>     Minimum gap between zoom windows in polish (default: 2500)
   --crf <N>               H.264 CRF quality factor in polish (default: 25)

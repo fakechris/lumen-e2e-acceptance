@@ -76,9 +76,23 @@ export {
 export { renderReportHtml } from "./report-html.mjs";
 
 export {
+  DEFAULT_PRUNE_MS,
+  DEFAULT_STALE_MS,
   LIVE_STAGES,
   LiveProgressTracker,
+  clearServerInfo,
+  computeRunId,
+  findRegisteredRun,
+  getLiveUrlForRun,
+  getRegistryRoot,
+  getRunsDir,
+  getServerInfoPath,
   isLiveEnabled,
+  listRegisteredRuns,
+  readActiveServerInfo,
+  renderHubHtml,
   renderLiveReportHtml,
+  shouldUseRegistry,
   startLiveServer,
+  writeServerInfo,
 } from "./live.mjs";

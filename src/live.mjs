@@ -1,18 +1,38 @@
 /**
- * Opt-in Live Visual Progress Dashboard (`live.mjs`, v2.1).
+ * Live Visual Progress Dashboard & Multi-Agent Run Hub (`live.mjs`, v2.2).
  *
- * When enabled via `--live` or `E2E_LIVE=1`, incrementally writes:
- *   - `live-state.json`      (atomic snapshots across contract/recon/plan/run/probe/polish/verifier/judge)
+ * Enabled by default across all pipeline stages (opt out via `--no-live` or `E2E_LIVE=0`).
+ * Incrementally writes into `<outDir>`:
+ *   - `live-state.json`      (atomic snapshot across contract/recon/plan/run/probe/polish/verifier/judge)
  *   - `live-history.jsonl`   (append-only event & round transition log)
- *   - `live-report.html`     (standalone auto-refreshing progress UI showing todos, red items, red->green fixes,
- *                             latest screenshot, and links to final report.html / videos)
+ *   - `live-report.html`     (standalone auto-refreshing progress UI with live screenshot, red->green timeline,
+ *                             playable video preview once finalized, and Hub switcher when opened via `--serve`)
  *
- * Works seamlessly over `file://` (meta-refresh while running) AND via `e2e-accept progress --serve`
- * (zero-flicker HTTP polling with Range support for video playback).
+ * Multi-agent concurrency (lock-free, zero clobbering):
+ *   Each `--out` directory hashes to a deterministic `runId = sha256(resolve(outDir)).slice(0, 12)`
+ *   and atomically writes ONLY its own registry card `<home>/runs/<runId>.json`
+ *   (skipped when `CI=true`/`1` or `E2E_LIVE_REGISTRY=0`).
+ *
+ * `e2e-accept progress --serve` (with no `--dir`) launches the Multi-Run Hub at `/`,
+ * showing all concurrent/recent runs sorted running -> stale (1h+) -> FAIL -> INCONCLUSIVE -> PASS,
+ * with per-run deep links at `/runs/<runId>/live-report.html`.
  */
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, extname, join, normalize, resolve } from "node:path";
 
 export const LIVE_STAGES = [
   "contract",
@@ -25,11 +45,47 @@ export const LIVE_STAGES = [
   "judge",
 ];
 
+export const DEFAULT_STALE_MS = 60 * 60 * 1000; // 1 hour
+export const DEFAULT_PRUNE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+export function getRegistryRoot() {
+  return resolve(process.env.E2E_ACCEPT_HOME || join(homedir(), ".e2e-acceptance"));
+}
+
+export function getRunsDir() {
+  return join(getRegistryRoot(), "runs");
+}
+
+export function getServerInfoPath() {
+  return join(getRegistryRoot(), "server.json");
+}
+
+export function computeRunId(outDir) {
+  return createHash("sha256").update(resolve(outDir)).digest("hex").slice(0, 12);
+}
+
+/**
+ * v2.2: Live tracking is ON by default so users can open `e2e-accept progress --serve`
+ * before, during, or after any agent run without needing both sides to coordinate flags.
+ * Opt out with `--no-live`, `flags.live === false`, or `E2E_LIVE=0|false|no`.
+ */
 export function isLiveEnabled(flags = {}) {
-  if (flags && flags.live === false) return false;
-  if (flags && (flags.live === true || flags.live === "true" || flags.live === "1")) return true;
-  const env = String(process.env.E2E_LIVE || "").toLowerCase();
-  return env === "1" || env === "true" || env === "yes";
+  if (flags && (flags["no-live"] === true || flags.live === false || flags.live === "false" || flags.live === "0")) {
+    return false;
+  }
+  const env = String(process.env.E2E_LIVE ?? "").toLowerCase();
+  if (env === "0" || env === "false" || env === "no") return false;
+  return true;
+}
+
+export function shouldUseRegistry(explicit = undefined) {
+  if (explicit === false) return false;
+  if (explicit === true) return true;
+  if (process.env.E2E_LIVE_REGISTRY === "0") return false;
+  if (process.env.E2E_LIVE_REGISTRY === "1") return true;
+  const ci = String(process.env.CI || "").toLowerCase();
+  if (ci === "true" || ci === "1") return false;
+  return true;
 }
 
 function escapeHtml(s) {
@@ -39,14 +95,190 @@ function escapeHtml(s) {
   );
 }
 
-function emptyState(outDir) {
+function atomicWrite(filePath, content) {
+  mkdirSync(resolve(filePath, ".."), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 6)}.tmp`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, filePath);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function writeServerInfo({ pid = process.pid, url, port, host = "127.0.0.1", mode = "hub" }) {
+  try {
+    atomicWrite(
+      getServerInfoPath(),
+      `${JSON.stringify({ pid, url, port, host, mode, startedAt: new Date().toISOString() }, null, 2)}\n`,
+    );
+  } catch {
+    // Non-fatal on read-only $HOME
+  }
+}
+
+export function clearServerInfo(ownerPid = process.pid) {
+  try {
+    const p = getServerInfoPath();
+    if (!existsSync(p)) return;
+    const cur = JSON.parse(readFileSync(p, "utf8"));
+    if (cur.pid === ownerPid || !isPidAlive(cur.pid)) {
+      unlinkSync(p);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function readActiveServerInfo() {
+  try {
+    const p = getServerInfoPath();
+    if (!existsSync(p)) return null;
+    const info = JSON.parse(readFileSync(p, "utf8"));
+    if (!info?.url || !isPidAlive(info.pid)) {
+      return null;
+    }
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+export function getLiveUrlForRun(runId) {
+  const srv = readActiveServerInfo();
+  if (!srv) return null;
+  const base = String(srv.url).replace(/\/+$/, "").replace(/\/live-report\.html$/, "");
+  if (srv.mode === "hub") {
+    return `${base}/runs/${runId}/live-report.html`;
+  }
+  return `${base}/live-report.html`;
+}
+
+function buildRegistryEntry(state, runId, repoName = null) {
+  const alist = Object.values(state.assertions || {});
+  const totalFromTodo = (state.todo || []).reduce((n, t) => n + (t.total || 0), 0);
+  const total = Math.max(alist.length, totalFromTodo);
+  const passed = alist.filter((a) => a.passed && !a.fixed).length;
+  const fixed = alist.filter((a) => a.passed && a.fixed).length;
+  const failed = alist.filter((a) => !a.passed).length;
+  const proven = alist.filter((a) => a.falsifiability === "proven").length;
+  const refuted = alist.filter((a) => a.falsifiability === "refuted").length;
+
+  return {
+    runId,
+    outDir: state.outDir,
+    repo: repoName || state.repo || basename(state.outDir),
+    title: state.title || "E2E Acceptance",
+    overallStatus: state.overallStatus || "running",
+    currentStage: state.currentStage || null,
+    currentItem: state.currentItem || null,
+    round: state.round || 0,
+    pid: process.pid,
+    passed,
+    failed,
+    fixed,
+    total,
+    proven,
+    refuted,
+    hasFinalReport: Boolean(state.hasFinalReport),
+    videoFile: state.videoFile || null,
+    latestScreenshot: state.latestScreenshot || null,
+    coverage: state.coverage || null,
+    startedAt: state.startedAt || new Date().toISOString(),
+    updatedAt: state.updatedAt || new Date().toISOString(),
+  };
+}
+
+function statusRank(displayStatus) {
+  switch (displayStatus) {
+    case "running":
+      return 0;
+    case "stale":
+      return 1;
+    case "FAIL":
+      return 2;
+    case "INCONCLUSIVE":
+      return 3;
+    case "PASS":
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+export function listRegisteredRuns({
+  staleMs = DEFAULT_STALE_MS,
+  pruneMs = DEFAULT_PRUNE_MS,
+  prune = true,
+} = {}) {
+  const dir = getRunsDir();
+  if (!existsSync(dir)) return [];
+  const now = Date.now();
+  const out = [];
+
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const full = join(dir, name);
+    try {
+      const entry = JSON.parse(readFileSync(full, "utf8"));
+      if (!entry?.runId || !entry?.outDir) continue;
+      const updatedMs = Date.parse(entry.updatedAt || entry.startedAt || "") || 0;
+      const ageMs = Math.max(0, now - updatedMs);
+
+      if (!existsSync(entry.outDir) || (entry.overallStatus !== "running" && ageMs > pruneMs)) {
+        if (prune) {
+          try { unlinkSync(full); } catch { /* ignore */ }
+        }
+        continue;
+      }
+
+      const displayStatus =
+        entry.overallStatus === "running" && ageMs > staleMs
+          ? "stale"
+          : entry.overallStatus || "running";
+
+      out.push({ ...entry, displayStatus, ageMs });
+    } catch {
+      // Ignore corrupt/partial entry
+    }
+  }
+
+  out.sort((a, b) => {
+    const r = statusRank(a.displayStatus) - statusRank(b.displayStatus);
+    if (r !== 0) return r;
+    return (Date.parse(b.updatedAt || 0) || 0) - (Date.parse(a.updatedAt || 0) || 0);
+  });
+  return out;
+}
+
+export function findRegisteredRun(runId) {
+  if (!/^[a-f0-9]{12}$/.test(String(runId || ""))) return null;
+  const full = join(getRunsDir(), `${runId}.json`);
+  if (!existsSync(full)) return null;
+  try {
+    const entry = JSON.parse(readFileSync(full, "utf8"));
+    return entry?.outDir && existsSync(entry.outDir) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+function emptyState(outDir, runId) {
   const stages = {};
   for (const s of LIVE_STAGES) {
     stages[s] = { status: "pending", startedAt: null, updatedAt: null, message: "" };
   }
   return {
     version: 2,
+    runId,
     outDir: resolve(outDir),
+    repo: basename(resolve(outDir)),
     title: "E2E Acceptance Live Progress",
     overallStatus: "running", // running | PASS | FAIL | INCONCLUSIVE
     currentStage: null,
@@ -57,9 +289,9 @@ function emptyState(outDir) {
     contractId: null,
     contractHash: null,
     stages,
-    todo: [], // [{ id, title, covers, status, passed, failed, total, updatedAt }]
-    assertions: {}, // { [id]: { id, scenarioId, covers, dimension, fact, passed, falsifiability, actual, expected, screenshot, round, updatedAt, everFailed, everRefuted, fixed } }
-    transitions: [], // [{ at, round, stage, id, change, from, to, fact, prevActual, nextActual }]
+    todo: [],
+    assertions: {},
+    transitions: [],
     latestScreenshot: null,
     videoFile: null,
     hasFinalReport: false,
@@ -70,25 +302,24 @@ function emptyState(outDir) {
   };
 }
 
-function atomicWrite(filePath, content) {
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content);
-  renameSync(tmp, filePath);
-}
-
 export class LiveProgressTracker {
-  constructor(outDir, { enabled = false, title = null } = {}) {
+  constructor(outDir, { enabled = true, title = null, repo = null, registry = undefined } = {}) {
     this.outDir = resolve(outDir);
+    this.runId = computeRunId(this.outDir);
     this.enabled = Boolean(enabled);
+    this.useRegistry = this.enabled && shouldUseRegistry(registry);
     this.statePath = join(this.outDir, "live-state.json");
     this.historyPath = join(this.outDir, "live-history.jsonl");
     this.htmlPath = join(this.outDir, "live-report.html");
+    this.registryPath = join(getRunsDir(), `${this.runId}.json`);
+    this.repo = repo || null;
     this.state = null;
 
     if (this.enabled) {
       mkdirSync(this.outDir, { recursive: true });
       this.state = this._loadOrCreate();
       if (title) this.state.title = title;
+      if (repo) this.state.repo = repo;
       this.flush();
     }
   }
@@ -98,7 +329,9 @@ export class LiveProgressTracker {
       try {
         const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
         if (parsed && parsed.stages && parsed.assertions) {
-          // Ensure any newly introduced stage key exists
+          parsed.runId = this.runId;
+          parsed.outDir = this.outDir;
+          if (!parsed.repo) parsed.repo = this.repo || basename(this.outDir);
           for (const s of LIVE_STAGES) {
             if (!parsed.stages[s]) {
               parsed.stages[s] = { status: "pending", startedAt: null, updatedAt: null, message: "" };
@@ -110,7 +343,7 @@ export class LiveProgressTracker {
         // Recreate on corrupt JSON
       }
     }
-    return emptyState(this.outDir);
+    return emptyState(this.outDir, this.runId);
   }
 
   _recordHistory(event) {
@@ -144,7 +377,10 @@ export class LiveProgressTracker {
     if (!this.enabled || !contract) return;
     this.state.contractId = contract.id || null;
     this.state.contractHash = contract.hash || null;
-    // Seed initial requirement todos if no scenarios loaded yet
+    if (contract.subject?.repo) {
+      this.state.repo = contract.subject.repo;
+      this.repo = contract.subject.repo;
+    }
     if (this.state.todo.length === 0 && Array.isArray(contract.requirements)) {
       this.state.todo = contract.requirements
         .filter((r) => r.priority === "must")
@@ -175,6 +411,7 @@ export class LiveProgressTracker {
         covers: sc.covers || [],
         kind: "scenario",
         status: prev?.status === "fail" ? "retrying" : "pending",
+        wasFailed: Boolean(prev?.wasFailed || prev?.status === "fail"),
         passed: 0,
         failed: 0,
         total,
@@ -255,8 +492,8 @@ export class LiveProgressTracker {
     const prev = this.state.assertions[a.id];
     const now = new Date().toISOString();
     const passed = Boolean(a.passed);
-    let everFailed = Boolean(prev?.everFailed || !passed);
-    let everRefuted = Boolean(prev?.everRefuted);
+    const everFailed = Boolean(prev?.everFailed || !passed);
+    const everRefuted = Boolean(prev?.everRefuted);
     let fixed = Boolean(prev?.fixed);
 
     if (prev && prev.passed === false && passed === true) {
@@ -320,7 +557,6 @@ export class LiveProgressTracker {
       this.state.latestScreenshot = a.screenshot;
     }
 
-    // Update running scenario counters immediately
     const scItem = this.state.todo.find((t) => t.id === a.scenarioId);
     if (scItem) {
       const scAsserts = Object.values(this.state.assertions).filter((x) => x.scenarioId === a.scenarioId);
@@ -404,11 +640,25 @@ export class LiveProgressTracker {
     this.flush();
   }
 
+  getLiveUrl() {
+    return this.useRegistry ? getLiveUrlForRun(this.runId) : null;
+  }
+
   flush() {
     if (!this.enabled || !this.state) return;
     this.state.updatedAt = new Date().toISOString();
     atomicWrite(this.statePath, `${JSON.stringify(this.state, null, 2)}\n`);
     atomicWrite(this.htmlPath, renderLiveReportHtml(this.state));
+    if (this.useRegistry) {
+      try {
+        atomicWrite(
+          this.registryPath,
+          `${JSON.stringify(buildRegistryEntry(this.state, this.runId, this.repo), null, 2)}\n`,
+        );
+      } catch {
+        // Non-fatal on restricted $HOME
+      }
+    }
   }
 }
 
@@ -434,8 +684,12 @@ ${metaRefresh}
   body { margin: 0; background: var(--bg); color: var(--text); font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; min-height: 100vh; }
   header { padding: 14px 22px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hub-nav { display: none; align-items: center; gap: 8px; }
+  .hub-nav a { color: #bae6fd; text-decoration: none; border: 1px solid rgba(56,189,248,0.35); background: rgba(56,189,248,0.08); padding: 4px 9px; border-radius: 6px; font-size: 12px; }
+  .hub-nav select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 260px; }
   .status-pill { font: 700 11.5px/1 ui-monospace, monospace; padding: 5px 10px; border-radius: 6px; letter-spacing: .04em; text-transform: uppercase; }
   .st-running { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.5); }
+  .st-stale { background: rgba(245,158,11,0.16); color: #fde68a; border: 1px solid rgba(245,158,11,0.45); }
   .st-PASS { background: rgba(34,197,94,0.18); color: #4ade80; border: 1px solid rgba(34,197,94,0.5); }
   .st-FAIL { background: rgba(239,68,68,0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.55); }
   .st-INCONCLUSIVE { background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
@@ -478,13 +732,18 @@ ${metaRefresh}
   .tr-row { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; background: var(--panel-2); }
   .tr-row.red_to_green, .tr-row.refuted_to_proven { border-color: rgba(168,85,247,0.55); }
   .tr-row.new_fail, .tr-row.green_to_red, .tr-row.refuted { border-color: rgba(239,68,68,0.55); }
-  .shot { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #000; max-height: 260px; object-fit: contain; }
+  .shot, .vid { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #000; max-height: 260px; object-fit: contain; }
   .warn-box { background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.4); color: #fde68a; border-radius: 8px; padding: 8px 11px; font-size: 12px; }
+  .info-box { background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.3); color: #bae6fd; border-radius: 8px; padding: 8px 11px; font-size: 12px; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
+    <span class="hub-nav" id="hubNav">
+      <a href="/">← All Runs</a>
+      <select id="runSwitcher" title="Switch active run"></select>
+    </span>
     <span class="status-pill st-${escapeHtml(state.overallStatus)}" id="statusBadge">${isRunning ? '<span class="pulse"></span>' : ""}${escapeHtml(state.overallStatus)}</span>
     <strong style="font-size:15px" id="pageTitle">${escapeHtml(state.title)}</strong>
     <span style="font-size:12px;color:var(--muted)" id="roundLabel">Round ${state.round || 0}</span>
@@ -520,15 +779,18 @@ ${metaRefresh}
         <h2><span>Red → Green &amp; Refuted Timeline</span><span id="trCount"></span></h2>
         <div id="transitionsList" style="display:flex;flex-direction:column;gap:7px;max-height:360px;overflow-y:auto"></div>
       </section>
-      <section class="card" id="previewCard" style="display:none">
-        <h2><span>Latest Captured Frame</span><span id="shotLabel" style="font-family:ui-monospace,monospace;font-size:11px"></span></h2>
-        <img id="latestShot" class="shot" alt="Latest captured screenshot" />
+      <section class="card" id="mediaCard">
+        <h2><span id="mediaHeading">Live Preview</span><span id="shotLabel" style="font-family:ui-monospace,monospace;font-size:11px"></span></h2>
+        <div id="videoHint" class="info-box" style="display:none">Recording is flushed when <b>run</b> closes — live screenshots update below on every assertion, and the playable MP4 unlocks automatically after <b>run</b> / <b>polish</b>.</div>
+        <video id="videoPlayer" class="vid" controls playsinline style="display:none"></video>
+        <img id="latestShot" class="shot" alt="Latest captured screenshot" style="display:none" />
       </section>
     </div>
   </div>
 </div>
 <script>
 const STAGES = ${JSON.stringify(LIVE_STAGES)};
+const IS_HUB_ROUTE = location.pathname.startsWith('/runs/');
 let STATE = ${safeJson};
 let FILTER = 'all';
 
@@ -543,13 +805,23 @@ document.querySelectorAll('.fbtn').forEach(btn => {
   };
 });
 
+const switcher = document.getElementById('runSwitcher');
+if (IS_HUB_ROUTE) {
+  document.getElementById('hubNav').style.display = 'inline-flex';
+  switcher.onchange = () => {
+    if (switcher.value && switcher.value !== STATE.runId) {
+      location.href = '/runs/' + switcher.value + '/live-report.html';
+    }
+  };
+}
+
 function render(st) {
   const running = st.overallStatus === 'running';
   const badge = document.getElementById('statusBadge');
   badge.className = 'status-pill st-' + st.overallStatus;
   badge.innerHTML = (running ? '<span class="pulse"></span>' : '') + esc(st.overallStatus);
   document.getElementById('pageTitle').textContent = st.title || 'E2E Acceptance';
-  document.getElementById('roundLabel').textContent = 'Round ' + (st.round || 0);
+  document.getElementById('roundLabel').textContent = (st.repo ? st.repo + ' · ' : '') + 'Round ' + (st.round || 0);
 
   const metaParts = ['Updated ' + fmtTime(st.updatedAt)];
   if (st.contractHash) metaParts.push('contract ' + st.contractHash.slice(0, 14) + '…');
@@ -558,14 +830,12 @@ function render(st) {
   if (st.hasFinalReport) metaHtml += '<a href="report.html">Open Final report.html →</a>';
   document.getElementById('headerMeta').innerHTML = metaHtml;
 
-  // Stages bar
   document.getElementById('stagesBar').innerHTML = STAGES.map(name => {
     const info = st.stages?.[name] || { status: 'pending', message: '' };
     const icon = info.status === 'done' ? '✓' : info.status === 'failed' ? '✕' : info.status === 'running' ? '●' : '○';
     return '<div class="stage ' + esc(info.status) + '"><div class="sname">' + icon + ' ' + esc(name) + '</div><div class="smsg">' + esc(info.message || info.status) + '</div></div>';
   }).join('');
 
-  // Assertion KPIs
   const alist = Object.values(st.assertions || {});
   const totalA = Math.max(alist.length, (st.todo || []).reduce((n, t) => n + (t.total || 0), 0));
   const passedA = alist.filter(a => a.passed && !a.fixed).length;
@@ -578,7 +848,7 @@ function render(st) {
 
   document.getElementById('currentItem').textContent = st.currentItem
     ? 'Active: ' + st.currentItem
-    : (running ? 'Active stage: ' + (st.currentStage || 'initializing') : 'Completed');
+    : (running ? 'Active stage: ' + (st.currentStage || 'waiting for next step') : 'Completed');
   document.getElementById('pctLabel').textContent = alist.length + '/' + totalA + ' assertions (' + donePct + '%)';
   const denom = Math.max(1, totalA);
   document.getElementById('progBar').innerHTML =
@@ -595,13 +865,11 @@ function render(st) {
     (refutedA ? '<span style="color:#fda4af"><b>' + refutedA + '</b> refuted</span>' : '') +
     (st.coverage ? '<span style="color:#7dd3fc"><b>' + st.coverage.coveredMust + '/' + st.coverage.totalMust + '</b> must</span>' : '');
 
-  // Quality warnings / reviewer signals
   const warnings = st.qualitySignals?.warnings || [];
   document.getElementById('signalsWrap').innerHTML = warnings.length
     ? warnings.map(w => '<div class="warn-box"><b>Quality Signal:</b> ' + esc(w) + '</div>').join('')
     : '';
 
-  // Todo list
   const todos = (st.todo || []).filter(t => {
     if (FILTER === 'all') return true;
     if (FILTER === 'fail') return t.status === 'fail';
@@ -619,7 +887,6 @@ function render(st) {
       ).join('')
     : '<div style="color:var(--muted);font-size:12px">No items match this filter.</div>';
 
-  // Transitions (Red -> Green recovery feed)
   const trs = st.transitions || [];
   document.getElementById('trCount').textContent = trs.length;
   document.getElementById('transitionsList').innerHTML = trs.length
@@ -637,37 +904,223 @@ function render(st) {
       }).join('')
     : '<div style="color:var(--muted);font-size:12px">No failures or red→green transitions yet.</div>';
 
-  // Latest screenshot
-  const card = document.getElementById('previewCard');
+  const videoHint = document.getElementById('videoHint');
+  const videoEl = document.getElementById('videoPlayer');
+  const shotEl = document.getElementById('latestShot');
+  const labelEl = document.getElementById('shotLabel');
+  if (st.videoFile) {
+    videoHint.style.display = 'none';
+    if (videoEl.getAttribute('data-src') !== st.videoFile) {
+      videoEl.src = st.videoFile;
+      videoEl.setAttribute('data-src', st.videoFile);
+    }
+    videoEl.style.display = 'block';
+    document.getElementById('mediaHeading').textContent = 'Recording & Latest Frame';
+  } else {
+    videoEl.style.display = 'none';
+    videoHint.style.display = running ? 'block' : 'none';
+    document.getElementById('mediaHeading').textContent = 'Latest Captured Frame';
+  }
   if (st.latestScreenshot) {
-    card.style.display = 'flex';
-    document.getElementById('shotLabel').textContent = st.latestScreenshot;
-    document.getElementById('latestShot').src = st.latestScreenshot + (running ? '?t=' + Date.now() : '');
+    shotEl.style.display = 'block';
+    labelEl.textContent = st.latestScreenshot;
+    shotEl.src = st.latestScreenshot + (running ? '?t=' + Date.now() : '');
+  } else {
+    shotEl.style.display = 'none';
+    labelEl.textContent = '';
   }
 
-  // Stop meta refresh when finished
   if (!running) {
     const mr = document.querySelector('meta[data-live-refresh]');
     if (mr) mr.remove();
   }
 }
 
+async function refreshSwitcher() {
+  if (!IS_HUB_ROUTE) return;
+  try {
+    const res = await fetch('/api/runs?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const runs = data.runs || [];
+    const cur = switcher.value || STATE.runId;
+    switcher.innerHTML = runs.map(r =>
+      '<option value="' + esc(r.runId) + '"' + (r.runId === cur ? ' selected' : '') + '>' +
+      '[' + esc(r.displayStatus) + '] ' + esc(r.repo) + ' · ' + esc((r.title || '').slice(0, 28)) +
+      '</option>'
+    ).join('');
+  } catch { /* ignore */ }
+}
+
 render(STATE);
 
-// Smooth zero-flicker polling when opened via e2e-accept progress --serve
 if (location.protocol.startsWith('http')) {
+  refreshSwitcher();
   const timer = setInterval(async () => {
     try {
       const res = await fetch('live-state.json?t=' + Date.now(), { cache: 'no-store' });
-      if (!res.ok) return;
-      STATE = await res.json();
-      render(STATE);
-      if (STATE.overallStatus !== 'running') clearInterval(timer);
+      if (res.ok) {
+        STATE = await res.json();
+        render(STATE);
+      }
+      if (IS_HUB_ROUTE) refreshSwitcher();
+      if (!IS_HUB_ROUTE && STATE.overallStatus !== 'running') clearInterval(timer);
     } catch {
       // Ignore transient write/network error
     }
   }, 1500);
 }
+</script>
+</body>
+</html>`;
+}
+
+export function renderHubHtml({ runs = [], staleMs = DEFAULT_STALE_MS } = {}) {
+  const safeRuns = JSON.stringify(runs).replace(/</g, "\\u003c");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>E2E Acceptance · Live Runs Hub</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #121620; --panel-2: #191f2d; --border: #262f42;
+    --text: #e5e7eb; --muted: #94a3b8;
+    --pass: #22c55e; --fail: #ef4444; --inc: #f59e0b; --accent: #38bdf8; --fixed: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; min-height: 100vh; }
+  header { padding: 16px 24px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .fbtn { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+  .fbtn.active { color: var(--text); border-color: var(--accent); background: rgba(56,189,248,0.12); }
+  .container { max-width: 1280px; margin: 0 auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+  .card { display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; text-decoration: none; color: inherit; transition: border-color .15s, transform .15s; }
+  .card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .card.st-running { border-color: rgba(56,189,248,0.55); }
+  .card.st-FAIL { border-color: rgba(239,68,68,0.55); }
+  .card.st-stale { border-color: rgba(245,158,11,0.45); opacity: 0.9; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .pill { font: 700 10.5px/1 ui-monospace, monospace; padding: 3px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+  .p-running { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+  .p-stale { background: rgba(245,158,11,0.18); color: #fde68a; }
+  .p-PASS { background: rgba(34,197,94,0.18); color: #4ade80; }
+  .p-FAIL { background: rgba(239,68,68,0.2); color: #fca5a5; }
+  .p-INCONCLUSIVE { background: rgba(245,158,11,0.18); color: #fbbf24; }
+  .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 999px; background: #38bdf8; margin-right: 5px; animation: blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+  .bar-bg { height: 7px; border-radius: 999px; background: var(--panel-2); overflow: hidden; display: flex; }
+  .bar-pass { background: var(--pass); }
+  .bar-fixed { background: var(--fixed); }
+  .bar-fail { background: var(--fail); }
+  .muted { color: var(--muted); font-size: 12px; }
+  .mono { font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { background: var(--panel); border: 1px dashed var(--border); border-radius: 10px; padding: 32px; text-align: center; color: var(--muted); }
+  .empty code { color: #bae6fd; background: var(--panel-2); padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <strong style="font-size:16px">E2E Acceptance · Live Runs Hub</strong>
+    <span id="summaryCounts" class="muted" style="margin-left:10px"></span>
+  </div>
+  <div class="filters">
+    <button class="fbtn active" data-f="all">All</button>
+    <button class="fbtn" data-f="running">Running</button>
+    <button class="fbtn" data-f="stale">Stale</button>
+    <button class="fbtn" data-f="FAIL">Failed</button>
+    <button class="fbtn" data-f="done">Done</button>
+  </div>
+</header>
+<div class="container">
+  <div id="runsGrid" class="grid"></div>
+  <div id="emptyBox" class="empty" style="display:none">
+    <div style="font-size:15px;color:var(--text);margin-bottom:6px">No acceptance runs registered yet</div>
+    <div>Any agent running <code>e2e-accept contract/run/probe/polish/judge</code> automatically appears here — no matching <code>--dir</code> or <code>--live</code> flag required.</div>
+    <div style="margin-top:8px;font-size:12px">Stale threshold: ${Math.round(staleMs / 60000)} min · Disable with <code>--no-live</code> or <code>E2E_LIVE=0</code>.</div>
+  </div>
+</div>
+<script>
+let RUNS = ${safeRuns};
+let FILTER = 'all';
+const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const relAge = (ms) => {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  if (s < 60) return s + 's ago';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + 'm ago';
+  return Math.round(m / 60) + 'h ago';
+};
+
+document.querySelectorAll('.fbtn').forEach(btn => {
+  btn.onclick = () => {
+    FILTER = btn.dataset.f;
+    document.querySelectorAll('.fbtn').forEach(b => b.classList.toggle('active', b === btn));
+    render();
+  };
+});
+
+function render() {
+  const runningCnt = RUNS.filter(r => r.displayStatus === 'running').length;
+  const staleCnt = RUNS.filter(r => r.displayStatus === 'stale').length;
+  const failCnt = RUNS.filter(r => r.displayStatus === 'FAIL').length;
+  document.getElementById('summaryCounts').textContent =
+    RUNS.length + ' total · ' + runningCnt + ' running' + (staleCnt ? ' · ' + staleCnt + ' stale' : '') + (failCnt ? ' · ' + failCnt + ' failed' : '');
+
+  const shown = RUNS.filter(r => {
+    if (FILTER === 'all') return true;
+    if (FILTER === 'running') return r.displayStatus === 'running';
+    if (FILTER === 'stale') return r.displayStatus === 'stale';
+    if (FILTER === 'FAIL') return r.displayStatus === 'FAIL';
+    if (FILTER === 'done') return r.displayStatus === 'PASS' || r.displayStatus === 'INCONCLUSIVE';
+    return true;
+  });
+
+  const grid = document.getElementById('runsGrid');
+  const empty = document.getElementById('emptyBox');
+  if (shown.length === 0) {
+    grid.innerHTML = '';
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+  grid.innerHTML = shown.map(r => {
+    const denom = Math.max(1, r.total || 0);
+    const st = r.displayStatus || r.overallStatus || 'running';
+    const stageText = r.currentStage ? 'stage: ' + r.currentStage : (r.hasFinalReport ? 'final report ready' : 'idle');
+    return '<a class="card st-' + esc(st) + '" href="/runs/' + esc(r.runId) + '/live-report.html">' +
+      '<div class="row">' +
+        '<strong>' + esc(r.repo || 'run') + '</strong>' +
+        '<span class="pill p-' + esc(st) + '">' + (st === 'running' ? '<span class="pulse"></span>' : '') + esc(st) + '</span>' +
+      '</div>' +
+      '<div style="font-size:13px">' + esc(r.title || 'E2E Acceptance') + '</div>' +
+      '<div class="bar-bg">' +
+        '<div class="bar-pass" style="width:' + (((r.passed || 0) / denom) * 100) + '%"></div>' +
+        '<div class="bar-fixed" style="width:' + (((r.fixed || 0) / denom) * 100) + '%"></div>' +
+        '<div class="bar-fail" style="width:' + (((r.failed || 0) / denom) * 100) + '%"></div>' +
+      '</div>' +
+      '<div class="row muted">' +
+        '<span>' + esc(stageText) + ' · R' + (r.round || 0) + '</span>' +
+        '<span>' + (r.passed || 0) + ' pass · ' + (r.fixed || 0) + ' fixed · ' + (r.failed || 0) + ' fail / ' + (r.total || 0) + '</span>' +
+      '</div>' +
+      '<div class="row mono"><span>' + esc(r.outDir) + '</span><span>' + esc(relAge(r.ageMs)) + '</span></div>' +
+    '</a>';
+  }).join('');
+}
+
+render();
+setInterval(async () => {
+  try {
+    const res = await fetch('/api/runs?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    RUNS = data.runs || [];
+    render();
+  } catch { /* ignore transient error */ }
+}, 1500);
 </script>
 </body>
 </html>`;
@@ -686,8 +1139,49 @@ const MIME_MAP = {
   ".gif": "image/gif",
 };
 
-export function startLiveServer({ dir, port = 0, host = "127.0.0.1" }) {
-  const root = resolve(dir);
+function serveFileFromRoot(req, res, rootDir, relPath) {
+  const root = resolve(rootDir);
+  const safeRel = normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, "");
+  const full = resolve(root, safeRel);
+  if (!(full === root || full.startsWith(root + "/")) || !existsSync(full) || statSync(full).isDirectory()) {
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("Not found");
+    return;
+  }
+  const stat = statSync(full);
+  const ct = MIME_MAP[extname(full).toLowerCase()] || "application/octet-stream";
+  const range = req.headers.range;
+  if (range && ct.startsWith("video/")) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    const start = m && m[1] ? Number.parseInt(m[1], 10) : 0;
+    const end = m && m[2] ? Math.min(stat.size - 1, Number.parseInt(m[2], 10)) : stat.size - 1;
+    res.writeHead(206, {
+      "content-range": `bytes ${start}-${end}/${stat.size}`,
+      "accept-ranges": "bytes",
+      "content-length": end - start + 1,
+      "content-type": ct,
+    });
+    createReadStream(full, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, {
+    "content-type": ct,
+    "content-length": stat.size,
+    "cache-control": "no-store",
+  });
+  createReadStream(full).pipe(res);
+}
+
+export function startLiveServer({
+  dir = null,
+  port = 0,
+  host = "127.0.0.1",
+  staleMs = DEFAULT_STALE_MS,
+  useServerFile = true,
+} = {}) {
+  const isHub = !dir;
+  const fixedRoot = dir ? resolve(dir) : null;
+
   const server = http.createServer((req, res) => {
     const rawPath = decodeURIComponent((req.url || "/").split("?")[0]);
     if (rawPath === "/favicon.ico") {
@@ -695,44 +1189,80 @@ export function startLiveServer({ dir, port = 0, host = "127.0.0.1" }) {
       res.end();
       return;
     }
-    const rel = rawPath === "/" ? "live-report.html" : rawPath.replace(/^\/+/, "");
-    const safeRel = normalize(rel).replace(/^(\.\.(\/|\\|$))+/, "");
-    const full = resolve(root, safeRel);
-    if (!full.startsWith(root) || !existsSync(full) || statSync(full).isDirectory()) {
+
+    if (rawPath === "/api/runs") {
+      const runs = isHub
+        ? listRegisteredRuns({ staleMs })
+        : (() => {
+            const statePath = join(fixedRoot, "live-state.json");
+            if (!existsSync(statePath)) return [];
+            try {
+              const st = JSON.parse(readFileSync(statePath, "utf8"));
+              const entry = buildRegistryEntry(st, computeRunId(fixedRoot));
+              const ageMs = Math.max(0, Date.now() - (Date.parse(entry.updatedAt || "") || 0));
+              const displayStatus = entry.overallStatus === "running" && ageMs > staleMs ? "stale" : entry.overallStatus;
+              return [{ ...entry, displayStatus, ageMs }];
+            } catch {
+              return [];
+            }
+          })();
+      const body = JSON.stringify({ runs, staleMs, updatedAt: new Date().toISOString() });
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(body);
+      return;
+    }
+
+    if (isHub) {
+      if (rawPath === "/" || rawPath === "/index.html") {
+        const html = renderHubHtml({ runs: listRegisteredRuns({ staleMs }), staleMs });
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end(html);
+        return;
+      }
+      if (rawPath === "/live-report.html") {
+        res.writeHead(302, { location: "/" });
+        res.end();
+        return;
+      }
+      const m = /^\/runs\/([a-f0-9]{12})(?:\/(.*))?$/.exec(rawPath);
+      if (m) {
+        const entry = findRegisteredRun(m[1]);
+        if (!entry) {
+          res.writeHead(404, { "content-type": "text/plain" });
+          res.end("Run not found");
+          return;
+        }
+        const sub = m[2] || "live-report.html";
+        serveFileFromRoot(req, res, entry.outDir, sub);
+        return;
+      }
       res.writeHead(404, { "content-type": "text/plain" });
       res.end("Not found");
       return;
     }
-    const stat = statSync(full);
-    const ct = MIME_MAP[extname(full).toLowerCase()] || "application/octet-stream";
-    const range = req.headers.range;
-    if (range && (ct.startsWith("video/"))) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      const start = m && m[1] ? Number.parseInt(m[1], 10) : 0;
-      const end = m && m[2] ? Math.min(stat.size - 1, Number.parseInt(m[2], 10)) : stat.size - 1;
-      res.writeHead(206, {
-        "content-range": `bytes ${start}-${end}/${stat.size}`,
-        "accept-ranges": "bytes",
-        "content-length": end - start + 1,
-        "content-type": ct,
-      });
-      createReadStream(full, { start, end }).pipe(res);
-      return;
-    }
-    res.writeHead(200, {
-      "content-type": ct,
-      "content-length": stat.size,
-      "cache-control": "no-store",
-    });
-    createReadStream(full).pipe(res);
+
+    const rel = rawPath === "/" ? "live-report.html" : rawPath.replace(/^\/+/, "");
+    serveFileFromRoot(req, res, fixedRoot, rel);
   });
+
+  if (useServerFile) {
+    server.once("close", () => clearServerInfo(process.pid));
+  }
 
   return new Promise((res) => {
     server.listen(port, host, () => {
       const addr = server.address();
+      const mode = isHub ? "hub" : "dir";
+      const url = isHub
+        ? `http://${host}:${addr.port}/`
+        : `http://${host}:${addr.port}/live-report.html`;
+      if (useServerFile) {
+        writeServerInfo({ pid: process.pid, url, port: addr.port, host, mode });
+      }
       res({
         server,
-        url: `http://${host}:${addr.port}/live-report.html`,
+        mode,
+        url,
         port: addr.port,
       });
     });

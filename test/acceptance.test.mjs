@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  DEFAULT_STALE_MS,
   LiveProgressTracker,
   adjudicate,
   appendVerifierGapsToContract,
@@ -16,7 +17,9 @@ import {
   createContract,
   executeSpec,
   isLiveEnabled,
+  listRegisteredRuns,
   mapVideoMsToEditedMs,
+  readActiveServerInfo,
   renderFastForwardBadgePng,
   runProbes,
   startLiveServer,
@@ -394,9 +397,10 @@ test("v2.1 buildPolishPlan throttles zooms to maxZooms and prioritizes failures"
 test("v2.1 LiveProgressTracker records red->green & refuted->proven and stops refresh on verdict", async () => {
   const dir = mkdtempSync(join(tmpdir(), "e2e-live-unit-"));
   try {
-    assert.equal(isLiveEnabled({}), false);
+    assert.equal(isLiveEnabled({}), true);
+    assert.equal(isLiveEnabled({ "no-live": true }), false);
     assert.equal(isLiveEnabled({ live: true }), true);
-    const live = new LiveProgressTracker(dir, { enabled: true, title: "Live Demo" });
+    const live = new LiveProgressTracker(dir, { enabled: true, title: "Live Demo", registry: false });
     live.seedScenarios([{ id: "S1", title: "Checkout", covers: ["R1"], steps: [{ expect: [{ id: "A1" }] }] }]);
     live.stageStart("run", "Round 1");
     live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Total matches", passed: false, actual: "$0" });
@@ -421,7 +425,7 @@ test("v2.1 LiveProgressTracker records red->green & refuted->proven and stops re
     assert.equal(state.todo[0].status, "fixed");
 
     // Server serves live-state.json cleanly
-    const srv = await startLiveServer({ dir, port: 0 });
+    const srv = await startLiveServer({ dir, port: 0, useServerFile: false });
     try {
       const resp = await fetch(srv.url.replace("live-report.html", "live-state.json"));
       assert.equal(resp.status, 200);
@@ -438,6 +442,76 @@ test("v2.1 LiveProgressTracker records red->green & refuted->proven and stops re
     assert.equal(fsExists(live.historyPath), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.2 multi-agent live registry isolates concurrent runs, marks 1h stale, and serves Hub", async () => {
+  const prevHome = process.env.E2E_ACCEPT_HOME;
+  const prevReg = process.env.E2E_LIVE_REGISTRY;
+  const home = mkdtempSync(join(tmpdir(), "e2e-hub-home-"));
+  const dirA = mkdtempSync(join(tmpdir(), "e2e-agent-a-"));
+  const dirB = mkdtempSync(join(tmpdir(), "e2e-agent-b-"));
+  process.env.E2E_ACCEPT_HOME = home;
+  process.env.E2E_LIVE_REGISTRY = "1";
+
+  try {
+    assert.equal(DEFAULT_STALE_MS, 60 * 60 * 1000);
+    const a = new LiveProgressTracker(dirA, { enabled: true, title: "Agent A Checkout", repo: "repo-a" });
+    const b = new LiveProgressTracker(dirB, { enabled: true, title: "Agent B Billing", repo: "repo-b" });
+    assert.notEqual(a.runId, b.runId);
+
+    a.stageStart("run", "S1");
+    a.recordAssertion({ id: "A1", scenarioId: "S1", fact: "Cart total", passed: true, actual: "$10" });
+    b.stageStart("run", "S2");
+    b.recordAssertion({ id: "B1", scenarioId: "S2", fact: "Invoice ok", passed: false, actual: "500" });
+
+    // Backdate B by 61 minutes to verify 1-hour stale transition
+    const bEntry = JSON.parse(readFileSync(b.registryPath, "utf8"));
+    bEntry.updatedAt = new Date(Date.now() - 61 * 60 * 1000).toISOString();
+    writeFileSync(b.registryPath, JSON.stringify(bEntry, null, 2));
+
+    const runs = listRegisteredRuns({ staleMs: DEFAULT_STALE_MS });
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].runId, a.runId);
+    assert.equal(runs[0].displayStatus, "running");
+    assert.equal(runs[1].runId, b.runId);
+    assert.equal(runs[1].displayStatus, "stale");
+
+    // Start Multi-Run Hub (dir = null)
+    const hub = await startLiveServer({ port: 0, useServerFile: true });
+    try {
+      assert.equal(hub.mode, "hub");
+      assert.equal(readActiveServerInfo()?.port, hub.port);
+      assert.equal(a.getLiveUrl(), `${hub.url}runs/${a.runId}/live-report.html`);
+
+      const apiRes = await fetch(`${hub.url}api/runs`);
+      assert.equal(apiRes.status, 200);
+      const apiJson = await apiRes.json();
+      assert.equal(apiJson.runs.length, 2);
+
+      const hubPage = await fetch(hub.url);
+      assert.equal(hubPage.status, 200);
+      assert.ok((await hubPage.text()).includes("Live Runs Hub"));
+
+      const runAPage = await fetch(`${hub.url}runs/${a.runId}/live-report.html`);
+      assert.equal(runAPage.status, 200);
+      assert.ok((await runAPage.text()).includes("Agent A Checkout"));
+
+      // Path traversal inside /runs/<id>/ must be rejected
+      const trav = await fetch(`${hub.url}runs/${a.runId}/../../etc/passwd`);
+      assert.equal(trav.status, 404);
+    } finally {
+      await new Promise((r) => hub.server.close(r));
+    }
+    assert.equal(readActiveServerInfo(), null);
+  } finally {
+    if (prevHome === undefined) delete process.env.E2E_ACCEPT_HOME;
+    else process.env.E2E_ACCEPT_HOME = prevHome;
+    if (prevReg === undefined) delete process.env.E2E_LIVE_REGISTRY;
+    else process.env.E2E_LIVE_REGISTRY = prevReg;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
   }
 });
 
