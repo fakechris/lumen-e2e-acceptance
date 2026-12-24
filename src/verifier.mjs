@@ -39,6 +39,14 @@ export function buildBlindEvidenceBundle({ contract, report, probes = null }) {
     networkRef: a.networkRef,
   }));
 
+  const domAsserts = sanitizedAssertions.filter((a) => a.kind === "dom");
+  const textIncludesCount = domAsserts.filter((a) => a.matcher === "textIncludes").length;
+  const textIncludesRatio = domAsserts.length > 0 ? Math.round((textIncludesCount / domAsserts.length) * 1000) / 1000 : 0;
+  const m3OnlyCount = sanitizedAssertions.filter(
+    (a) => a.falsifiability === "proven" && Array.isArray(a.falsifiedBy) && a.falsifiedBy.length === 1 && a.falsifiedBy[0] === "m3",
+  ).length;
+  const provenCount = sanitizedAssertions.filter((a) => a.falsifiability === "proven").length;
+
   const payload = {
     contract: {
       id: contract.id,
@@ -57,6 +65,11 @@ export function buildBlindEvidenceBundle({ contract, report, probes = null }) {
       integritySummary: report.integritySummary || {},
       assertions: sanitizedAssertions,
       probeSummary: probes?.summary || null,
+      qualitySignals: {
+        totalAssertions: sanitizedAssertions.length,
+        textIncludesRatio,
+        m3OnlyOfProvenRatio: provenCount > 0 ? Math.round((m3OnlyCount / provenCount) * 1000) / 1000 : 0,
+      },
     },
   };
 
@@ -77,6 +90,7 @@ For every \`must\` (and \`should\`) requirement in \`contract.requirements\`:
 1. **Sufficiency**: Does the observed \`actual\` value, \`locator\`, \`matcher\`, and \`falsifiability\` genuinely prove the requirement is satisfied? Could the assertion pass even when the requirement is broken?
 2. **Missing Dimensions**: Against \`dimensionPolicies\`, which required dimensions (e.g., \`negative\`, \`empty\`, \`error\`, \`persistence\`, \`data-fidelity\`, \`integrity\`) are missing?
 3. **Vacuous / Suspicious Assertions**: Flag any assertion whose locator is overly broad, whose \`actual\` and \`expected\` do not semantically prove the claim, or that only checked UI chrome without verifying real data.
+4. **Blind-Spot Audit**: Scrutinize \`observedEvidence.qualitySignals\`. If \`textIncludes\` dominates DOM checks, or if high-risk flows (forms, amounts, lists, state transitions) skipped \`empty\`, \`boundary\`, \`error\`, \`concurrency\`, \`responsive\`, or \`permission\`, or if \`m3\` dominates when \`baseCommit\` exists, raise concrete gaps.
 
 ## Required Output Format
 

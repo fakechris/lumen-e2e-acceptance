@@ -256,6 +256,8 @@ export async function executeSpec({
   baseUrlOverride = null,
   contextSetup = null,
   beforeExpectHook = null,
+  stopAfterAssertionIds = null,
+  liveTracker = null,
   seedMode = "normal",
   headless = true,
 }) {
@@ -1132,9 +1134,20 @@ export async function executeSpec({
     const scenarioReports = [];
     const flatAssertions = [];
     const totalScenarios = spec.scenarios.length;
+    const remainingTargets = stopAfterAssertionIds ? new Set(stopAfterAssertionIds) : null;
+
+    if (liveTracker) {
+      liveTracker.seedScenarios(spec.scenarios);
+    }
 
     for (let sIdx = 0; sIdx < totalScenarios; sIdx++) {
+      if (remainingTargets && remainingTargets.size === 0) {
+        break;
+      }
       const scenario = spec.scenarios[sIdx];
+      if (liveTracker) {
+        liveTracker.scenarioStart(scenario.id, scenario.title);
+      }
       const sStartMs = nowMs();
       events.push({
         type: "chapter",
@@ -1227,6 +1240,8 @@ export async function executeSpec({
               stepAssertions.push(abortedAssertion);
               scenarioAssertions.push(abortedAssertion);
               flatAssertions.push(abortedAssertion);
+              if (remainingTargets) remainingTargets.delete(abortedAssertion.id);
+              if (liveTracker) liveTracker.recordAssertion(abortedAssertion);
             } else {
               const evaluated = await evaluateExpectation(exp, {
                 scenarioId: scenario.id,
@@ -1237,6 +1252,8 @@ export async function executeSpec({
               stepAssertions.push(evaluated);
               scenarioAssertions.push(evaluated);
               flatAssertions.push(evaluated);
+              if (remainingTargets) remainingTargets.delete(evaluated.id);
+              if (liveTracker) liveTracker.recordAssertion(evaluated);
             }
           }
         }
@@ -1294,6 +1311,14 @@ export async function executeSpec({
         steps: stepReports,
         assertions: scenarioAssertions,
       });
+      if (liveTracker) {
+        liveTracker.scenarioEnd(
+          scenario.id,
+          status,
+          scenarioAssertions.filter((a) => a.passed).length,
+          scenarioAssertions.filter((a) => !a.passed).length,
+        );
+      }
     }
 
     await setOverlay(mainPage, "setPill", "");

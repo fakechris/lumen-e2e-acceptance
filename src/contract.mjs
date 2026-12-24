@@ -24,37 +24,37 @@ export const DIMENSION_POLICIES = {
     id: "negative",
     whenRequired: "Inputs, forms, toggles, destructive actions, or validation rules",
     proof: "Invalid/conflicting input produces error/guard UI and preserves prior valid state",
-    keywords: ["input", "form", "draft", "edit", "submit", "toggle", "invalid", "输入", "表单", "草稿", "校验", "覆盖", "拒绝"],
+    keywords: ["input", "form", "draft", "edit", "submit", "toggle", "invalid", "required", "disabled", "hidden", "输入", "表单", "草稿", "校验", "覆盖", "拒绝", "必选", "必填", "禁用", "隐藏", "非法", "阻止"],
   },
   empty: {
     id: "empty",
     whenRequired: "Lists, tables, feeds, search results, or collections",
     proof: "Empty seed renders explicit empty-state copy with zero runtime errors",
-    keywords: ["list", "table", "panel", "feed", "search", "items", "history", "列表", "表格", "记录", "历史", "面板", "搜索"],
+    keywords: ["list", "table", "panel", "feed", "search", "items", "history", "filter", "列表", "表格", "记录", "历史", "面板", "搜索", "筛选", "清单"],
   },
   error: {
     id: "error",
     whenRequired: "Async calls, remote APIs, background jobs, or external providers",
     proof: "HTTP 4xx/5xx, timeout, or failed job renders truthful error state and recovery path",
-    keywords: ["error", "fail", "timeout", "retry", "api", "fetch", "run", "job", "失败", "错误", "超时", "重试", "接口", "异常"],
+    keywords: ["error", "fail", "timeout", "retry", "api", "fetch", "run", "job", "失败", "错误", "超时", "重试", "接口", "异常", "报错", "拦截"],
   },
   boundary: {
     id: "boundary",
-    whenRequired: "Lengths, counts, pagination, overflow, or numeric limits",
-    proof: "Max length / large count / boundary value truncates, wraps, or paginates cleanly",
-    keywords: ["limit", "max", "page", "pagination", "long", "overflow", "truncate", "分页", "超长", "上限", "边界", "截断"],
+    whenRequired: "Lengths, counts, pagination, overflow, thresholds, amounts, or numeric limits",
+    proof: "Max length / large count / threshold / negative or decimal boundary behaves cleanly",
+    keywords: ["limit", "max", "min", "page", "pagination", "long", "overflow", "truncate", "threshold", "amount", "price", "quantity", "percent", "分页", "超长", "上限", "边界", "截断", "阈值", "金额", "数量", "精度", "负数", "小数", "单价", "超收"],
   },
   persistence: {
     id: "persistence",
     whenRequired: "Saved state, drafts, preferences, selection, or database mutations",
     proof: "Reloading the page (state assertion after reload) preserves expected state",
-    keywords: ["save", "persist", "reload", "refresh", "keep", "preserve", "store", "保存", "持久化", "刷新", "保持", "保留"],
+    keywords: ["save", "persist", "reload", "refresh", "keep", "preserve", "store", "保存", "持久化", "刷新", "保持", "保留", "持久"],
   },
   concurrency: {
     id: "concurrency",
-    whenRequired: "Submit buttons, async mutations, multi-tab actions",
+    whenRequired: "Submit buttons, async mutations, unique codes, payments, or multi-tab actions",
     proof: "Rapid double-click or concurrent trigger executes mutation once without duplicate side effects",
-    keywords: ["double", "concurrent", "duplicate", "race", "idempotent", "并发", "双击", "重复", "幂等"],
+    keywords: ["double", "concurrent", "duplicate", "race", "idempotent", "unique", "sequence", "payment", "settlement", "并发", "双击", "重复", "幂等", "唯一", "流水号", "核销", "付款", "收款"],
   },
   permission: {
     id: "permission",
@@ -285,19 +285,25 @@ export function createContract({
       const item = requirements[i];
       const text = typeof item === "string" ? item : item.text;
       const priority = item.priority || "must";
+      const explicitDims = Array.isArray(item.dimensions) ? item.dimensions.filter((d) => VALID_DIMENSIONS.has(d)) : [];
       const inferred = autoPolicy ? inferDimensionsFromText(text) : ["happy"];
-      const dims = Array.from(
-        new Set([
-          ...(priority === "must" ? ["happy"] : []),
-          ...(Array.isArray(item.dimensions) && item.dimensions.length ? item.dimensions : inferred),
-        ]),
-      ).filter((d) => VALID_DIMENSIONS.has(d));
+      const waivers = item.dimensionWaivers && typeof item.dimensionWaivers === "object" ? item.dimensionWaivers : {};
+      // Union explicit dimensions with auto-inferred policy dimensions so manual JSON cannot silently drop required checks.
+      // Dropping an auto-inferred dimension requires an explicit non-empty reason in `dimensionWaivers[dim]`.
+      const merged = new Set([
+        ...(priority === "must" ? ["happy"] : []),
+        ...explicitDims,
+        ...(autoPolicy ? inferred.filter((d) => !waivers[d]) : []),
+      ]);
+      const dims = [...merged].filter((d) => VALID_DIMENSIONS.has(d));
       reqList.push({
         id: item.id || `R${i + 1}`,
         text,
         source: item.source || "user_request",
         priority,
         dimensions: dims.length ? dims : ["happy"],
+        ...(Object.keys(waivers).length ? { dimensionWaivers: waivers } : {}),
+        ...(autoPolicy ? { inferredDimensions: inferred } : {}),
         risk: item.risk || (priority === "must" ? "high" : "medium"),
       });
     }

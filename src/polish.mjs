@@ -209,6 +209,8 @@ export function buildPolishPlan({
   minIdleMs = 2200,
   enableZoom = true,
   zoomFactor = 1.35,
+  maxZooms = 12,
+  minZoomGapMs = 2500,
   extraRedactions = [],
 }) {
   const width = toEven(videoInfo?.width || timelineEvents?.recording?.dimensions?.width || 1360);
@@ -242,29 +244,43 @@ export function buildPolishPlan({
     }
   }
 
-  // 2. Collect non-overlapping zoom windows around assertions with compact target rects
+  // 2. Collect non-overlapping, throttled zoom windows prioritizing failed/refuted/high-value assertions
   const zoomWindows = [];
-  if (enableZoom) {
-    for (const a of report?.assertions || []) {
-      if ((a.surface && a.surface !== "main") || !a.rect) continue;
+  if (enableZoom && maxZooms > 0) {
+    const scoreAssertion = (a) => {
+      if (!a.passed) return 0;
+      if (a.falsifiability === "refuted") return 1;
+      if (a.dimension === "data-fidelity" || a.dimension === "negative" || a.dimension === "error") return 2;
+      return 3;
+    };
+    const candidates = (report?.assertions || [])
+      .filter((a) => (!a.surface || a.surface === "main") && a.rect)
+      .sort((a, b) => scoreAssertion(a) - scoreAssertion(b) || (a.videoAtMs ?? a.atMs ?? 0) - (b.videoAtMs ?? b.atMs ?? 0));
+
+    const picked = [];
+    for (const a of candidates) {
+      if (picked.length >= maxZooms) break;
       const crop = computeZoomCrop(a.rect, width, height, zoomFactor);
       if (!crop) continue;
       const centerMs = Math.max(0, Math.min(rawDurationMs, a.videoAtMs ?? toVideoMs(a.atMs)));
       const zStart = Math.max(0, centerMs - 450);
       const zEnd = Math.min(rawDurationMs, centerMs + 950);
       if (zEnd - zStart < 300) continue;
-      // Avoid overlapping previous zoom window or an idle fast-forward window
       const overlapsIdle = mergedIdles.some((id) => zStart < id.endMs && zEnd > id.startMs);
       if (overlapsIdle) continue;
-      const prevZ = zoomWindows.at(-1);
-      if (prevZ && zStart < prevZ.endMs + 250) continue;
-      zoomWindows.push({
+      const overlapsPicked = picked.some(
+        (p) => zStart < p.endMs + minZoomGapMs && zEnd > p.startMs - minZoomGapMs,
+      );
+      if (overlapsPicked) continue;
+      picked.push({
         assertionId: a.id,
         startMs: zStart,
         endMs: zEnd,
         crop,
       });
     }
+    picked.sort((a, b) => a.startMs - b.startMs);
+    zoomWindows.push(...picked);
   }
 
   // 3. Build piecewise cut points across [0, rawDurationMs]
@@ -488,9 +504,12 @@ export function polishRecording({
   videoOut = null,
   format = "mp4",
   fps = 30,
+  crf = 25,
   idleSpeed = 4.0,
   enableZoom = true,
   zoomFactor = 1.35,
+  maxZooms = 12,
+  minZoomGapMs = 2500,
   extraRedactions = [],
   planPath = null,
 }) {
@@ -525,6 +544,8 @@ export function polishRecording({
         idleSpeed,
         enableZoom,
         zoomFactor,
+        maxZooms,
+        minZoomGapMs,
         extraRedactions,
       });
 
@@ -634,7 +655,7 @@ export function polishRecording({
       ? ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"]
       : targetExt === "gif"
         ? ["-loop", "0"]
-        : ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "22"];
+        : ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", String(Math.max(16, Math.min(34, Number(crf) || 25)))];
 
   execFileSync(
     ffmpeg,
