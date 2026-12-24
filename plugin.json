@@ -1,0 +1,24 @@
+{
+  "name": "e2e-acceptance",
+  "displayName": "LumenOpen E2E Acceptance",
+  "version": "2.0.0",
+  "description": "Self-contained E2E BDD acceptance harness: frozen requirement contracts, anti-slacking declarative specs, falsifiability mutation probes, blind verifier, native FFmpeg video polish, and interactive dual-layer HTML reports.",
+  "license": "MIT",
+  "keywords": [
+    "e2e",
+    "acceptance",
+    "bdd",
+    "playwright",
+    "mutation-testing",
+    "video-report",
+    "lumenopen"
+  ],
+  "author": {
+    "name": "LumenOpen Contributors"
+  },
+  "skills": "./skills/",
+  "suggestedPrompts": [
+    "Run full E2E acceptance on my current branch in an isolated temp instance, prove every must requirement with mutation probes, polish the recording, and generate report.html",
+    "Create a frozen E2E acceptance contract from this PR diff, run recon on localhost, and verify happy, negative, persistence, and integrity dimensions"
+  ]
+}

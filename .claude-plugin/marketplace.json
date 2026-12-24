@@ -1,0 +1,21 @@
+{
+  "name": "lumen-e2e-acceptance",
+  "owner": {
+    "name": "Chris (LumenOpen)"
+  },
+  "metadata": {
+    "description": "Self-contained, anti-slacking E2E BDD acceptance harness, falsifiability probe engine, native FFmpeg video post-processor, and interactive dual-layer HTML report generator.",
+    "version": "2.0.0"
+  },
+  "plugins": [
+    {
+      "name": "e2e-acceptance",
+      "description": "Evidence-gated real-UI E2E BDD acceptance with frozen contracts, negative-control mutation probes, blind verification, native FFmpeg video polish, and interactive HTML reports.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/e2e-acceptance"
+      ]
+    }
+  ]
+}

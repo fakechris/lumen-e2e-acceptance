@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Install FFmpeg and browser dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install npm packages and Chromium
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium
+      - name: Run doctor and full anti-slacking + E2E smoke test suite
+        run: |
+          node ./bin/e2e-accept.mjs doctor
+          npm test
