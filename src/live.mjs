@@ -289,6 +289,7 @@ function emptyState(outDir, runId) {
     contractId: null,
     contractHash: null,
     stages,
+    stageHistory: [],
     todo: [],
     assertions: {},
     transitions: [],
@@ -335,6 +336,7 @@ export class LiveProgressTracker {
           parsed.runId = this.runId;
           parsed.outDir = this.outDir;
           if (!parsed.repo) parsed.repo = this.repo || basename(this.outDir);
+          if (!Array.isArray(parsed.stageHistory)) parsed.stageHistory = [];
           for (const s of LIVE_STAGES) {
             if (!parsed.stages[s]) {
               parsed.stages[s] = { status: "pending", startedAt: null, updatedAt: null, message: "" };
@@ -429,15 +431,28 @@ export class LiveProgressTracker {
     const now = new Date().toISOString();
     this.state.overallStatus = "running";
     this.state.currentStage = stage;
+    if (stage === "run") {
+      this.state.round = (this.state.round || 0) + 1;
+    }
+    const prevVisits = this.state.stages[stage]?.visits || 0;
     this.state.stages[stage] = {
       status: "running",
       pct: 0,
+      visits: prevVisits + 1,
       startedAt: now,
       updatedAt: now,
       message: String(message || ""),
     };
-    if (stage === "run") {
-      this.state.round = (this.state.round || 0) + 1;
+    if (!Array.isArray(this.state.stageHistory)) this.state.stageHistory = [];
+    this.state.stageHistory.push({
+      at: now,
+      round: this.state.round,
+      stage,
+      status: "running",
+      message: String(message || ""),
+    });
+    if (this.state.stageHistory.length > 100) {
+      this.state.stageHistory = this.state.stageHistory.slice(-100);
     }
     this._recordHistory({ type: "stage_start", stage, round: this.state.round, message });
     this.flush();
@@ -480,6 +495,23 @@ export class LiveProgressTracker {
       updatedAt: now,
       message: String(message || prev.message || ""),
     };
+    if (Array.isArray(this.state.stageHistory)) {
+      const last = [...this.state.stageHistory].reverse().find((h) => h.stage === stage && h.round === this.state.round);
+      if (last) {
+        last.status = status;
+        last.endedAt = now;
+        if (message) last.message = String(message);
+      } else {
+        this.state.stageHistory.push({
+          at: now,
+          endedAt: now,
+          round: this.state.round,
+          stage,
+          status,
+          message: String(message || ""),
+        });
+      }
+    }
     this.state.currentItem = null;
     this._recordHistory({ type: "stage_end", stage, status, round: this.state.round, message });
     this.flush();
@@ -564,6 +596,15 @@ export class LiveProgressTracker {
       });
     }
 
+    const incomingFals = a.falsifiability || null;
+    const resolvedFals =
+      incomingFals && incomingFals !== "declared"
+        ? incomingFals
+        : prev?.falsifiability === "refuted"
+          ? "refuted"
+          : incomingFals || prev?.falsifiability || "declared";
+    const refutedRecovered = Boolean(prev?.refutedRecovered);
+
     this.state.assertions[a.id] = {
       id: a.id,
       scenarioId: a.scenarioId || prev?.scenarioId || null,
@@ -573,14 +614,15 @@ export class LiveProgressTracker {
       matcher: a.matcher || prev?.matcher || null,
       fact: a.fact || prev?.fact || "",
       passed,
-      falsifiability: a.falsifiability || prev?.falsifiability || "declared",
-      falsifiedBy: a.falsifiedBy || prev?.falsifiedBy || [],
+      falsifiability: resolvedFals,
+      falsifiedBy: a.falsifiedBy?.length ? a.falsifiedBy : prev?.falsifiedBy || [],
       actual: a.actual,
       expected: a.expected,
       screenshot: a.screenshot || prev?.screenshot || null,
       round: this.state.round,
       everFailed,
       everRefuted,
+      refutedRecovered,
       fixed,
       updatedAt: now,
     };
@@ -614,8 +656,9 @@ export class LiveProgressTracker {
     for (const id of info.falsifiedAssertions || []) {
       const cur = this.state.assertions[id];
       if (!cur) continue;
-      if (cur.falsifiability === "refuted") {
+      if (cur.falsifiability === "refuted" || (cur.everRefuted && !cur.refutedRecovered && cur.falsifiability !== "proven")) {
         cur.fixed = true;
+        cur.refutedRecovered = true;
         this._pushTransition({
           stage: "probe",
           id,
@@ -785,6 +828,17 @@ ${metaRefresh}
   .stage-bar > div { height: 100%; background: var(--accent); transition: width .25s ease; }
   .stage.done .stage-bar > div { background: var(--pass); }
   .stage.failed .stage-bar > div { background: var(--fail); }
+  .stage-visit { font: 600 9.5px/1 ui-monospace, monospace; background: rgba(168,85,247,0.22); color: #d8b4fe; border-radius: 999px; padding: 2px 5px; }
+  .stage-hist { display: none; align-items: center; gap: 6px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 11.5px; }
+  .stage-hist.visible { display: flex; }
+  .sh-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
+  .sh-chip { font: 600 11px/1 ui-monospace, monospace; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); }
+  .sh-chip.running { border-color: var(--accent); color: #7dd3fc; }
+  .sh-chip.done { border-color: rgba(34,197,94,0.45); color: #86efac; }
+  .sh-chip.failed { border-color: rgba(239,68,68,0.55); color: #fca5a5; }
+  .sh-chip.loop { border-color: rgba(168,85,247,0.6); color: #d8b4fe; background: rgba(168,85,247,0.14); }
+  .sh-arrow { color: var(--muted); font-size: 11px; }
+  .shot-fallback { display: none; font: 11.5px ui-monospace, monospace; color: var(--muted); background: var(--panel-2); border: 1px dashed var(--border); border-radius: 8px; padding: 14px; text-align: center; }
   .progress-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .bar-bg { height: 10px; border-radius: 999px; background: var(--panel-2); overflow: hidden; display: flex; }
   .bar-pass { background: var(--pass); }
@@ -852,6 +906,7 @@ ${metaRefresh}
 </header>
 <div class="container">
   <div class="stages" id="stagesBar"></div>
+  <div class="stage-hist" id="stageHistoryBar"></div>
   <div class="progress-card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <span id="currentItem" style="font-size:12.5px;color:#bae6fd"></span>
@@ -880,11 +935,12 @@ ${metaRefresh}
         <div id="transitionsList" style="display:flex;flex-direction:column;gap:7px;max-height:360px;overflow-y:auto"></div>
       </section>
       <section class="card" id="mediaCard">
-        <h2><span id="mediaHeading">Live Preview</span><span id="shotLabel" style="font-family:ui-monospace,monospace;font-size:11px"></span></h2>
+        <h2><span id="mediaHeading">Live Preview</span><span id="shotLabel" style="font-family:ui-monospace,monospace;font-size:11px;text-transform:none"></span></h2>
         <div id="videoHint" class="info-box" style="display:none">Segmented recording active — finalized 10s MP4 chunks unlock below as they complete; live screenshots update on every assertion.</div>
         <div id="segmentsStrip" class="seg-strip" style="display:none"></div>
         <video id="videoPlayer" class="vid" controls playsinline style="display:none"></video>
         <img id="latestShot" class="shot" alt="Latest captured screenshot" style="display:none;cursor:zoom-in" />
+        <div id="shotFallback" class="shot-fallback"></div>
       </section>
     </div>
   </div>
@@ -922,9 +978,20 @@ const imgModal = document.getElementById('imgModal');
 const modalImg = document.getElementById('modalImg');
 imgModal.onclick = () => imgModal.classList.remove('open');
 window.__zoomShot__ = (src) => { modalImg.src = src; imgModal.classList.add('open'); };
-document.getElementById('latestShot').onclick = () => {
-  const s = document.getElementById('latestShot').src;
-  if (s) window.__zoomShot__(s);
+const shotImg = document.getElementById('latestShot');
+const shotFallback = document.getElementById('shotFallback');
+shotImg.onclick = () => {
+  if (shotImg.style.display !== 'none' && shotImg.src) window.__zoomShot__(shotImg.src);
+};
+shotImg.onerror = () => {
+  shotImg.style.display = 'none';
+  if (STATE.latestScreenshot) {
+    shotFallback.textContent = 'Frame unavailable: ' + STATE.latestScreenshot;
+    shotFallback.style.display = 'block';
+  }
+};
+shotImg.onload = () => {
+  shotFallback.style.display = 'none';
 };
 
 const drawer = document.getElementById('todoDrawer');
@@ -1041,10 +1108,30 @@ function render(st) {
     const info = st.stages?.[name] || { status: 'pending', message: '' };
     const icon = info.status === 'done' ? '✓' : info.status === 'failed' ? '✕' : info.status === 'running' ? '●' : '○';
     const pct = typeof info.pct === 'number' ? info.pct : (info.status === 'done' ? 100 : info.status === 'pending' ? 0 : null);
+    const visits = info.visits || 0;
+    const visitHtml = visits > 1 ? '<span class="stage-visit" title="Entered ' + visits + ' times">×' + visits + '</span>' : '';
     const pctHtml = pct !== null && (info.status === 'running' || info.status === 'failed') ? '<span class="spct">' + pct + '%</span>' : '';
     const barHtml = pct !== null ? '<div class="stage-bar"><div style="width:' + pct + '%"></div></div>' : '';
-    return '<div class="stage ' + esc(info.status) + '"><div class="sname"><span>' + icon + ' ' + esc(name) + '</span>' + pctHtml + '</div><div class="smsg" title="' + esc(info.message || info.status) + '">' + esc(info.message || info.status) + '</div>' + barHtml + '</div>';
+    return '<div class="stage ' + esc(info.status) + '"><div class="sname"><span>' + icon + ' ' + esc(name) + '</span><span style="display:inline-flex;gap:4px;align-items:center">' + visitHtml + pctHtml + '</span></div><div class="smsg" title="' + esc(info.message || info.status) + '">' + esc(info.message || info.status) + '</div>' + barHtml + '</div>';
   }).join('');
+
+  // Chronological stage history strip (highlights loop-backs such as polish -> run)
+  const histBar = document.getElementById('stageHistoryBar');
+  const hist = Array.isArray(st.stageHistory) ? st.stageHistory : [];
+  if (hist.length > 0) {
+    histBar.classList.add('visible');
+    const stageOrder = Object.fromEntries(STAGES.map((s, i) => [s, i]));
+    histBar.innerHTML = '<span class="sh-label">History</span>' + hist.map((h, i) => {
+      const prev = i > 0 ? hist[i - 1] : null;
+      const isLoop = prev && (stageOrder[h.stage] ?? 0) < (stageOrder[prev.stage] ?? 0);
+      const cls = isLoop ? 'loop' : (h.status || 'running');
+      const tip = (h.message ? h.message + ' · ' : '') + fmtTime(h.at) + (isLoop ? ' (looped back)' : '');
+      return (i > 0 ? '<span class="sh-arrow">' + (isLoop ? '↺' : '→') + '</span>' : '') +
+        '<span class="sh-chip ' + esc(cls) + '" title="' + esc(tip) + '">R' + (h.round || 0) + ' ' + esc(h.stage) + '</span>';
+    }).join('');
+  } else {
+    histBar.classList.remove('visible');
+  }
 
   const alist = Object.values(st.assertions || {});
   const totalA = Math.max(alist.length, (st.todo || []).reduce((n, t) => n + (t.total || 0), 0));
@@ -1148,11 +1235,13 @@ function render(st) {
     document.getElementById('mediaHeading').textContent = 'Latest Captured Frame';
   }
   if (st.latestScreenshot) {
+    shotFallback.style.display = 'none';
     shotEl.style.display = 'block';
     labelEl.textContent = st.latestScreenshot;
     shotEl.src = st.latestScreenshot + (running ? '?t=' + Date.now() : '');
   } else {
     shotEl.style.display = 'none';
+    shotFallback.style.display = 'none';
     labelEl.textContent = '';
   }
 
