@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -268,6 +269,34 @@ test("Probe m3 catches vacuous typo-locator `hidden` assertion as `refuted`", as
     assert.equal(verdict.coverage.coveredMust, 0);
   } finally {
     srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Standalone skill launcher delegates to PATH e2e-accept when copied without src/", () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-standalone-skill-"));
+  const skillScripts = join(dir, "skills/e2e-acceptance/scripts");
+  const binDir = join(dir, "bin");
+  mkdirSync(skillScripts, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+
+  const launcherCopy = join(skillScripts, "e2e-accept.mjs");
+  copyFileSync(
+    new URL("../skills/e2e-acceptance/scripts/e2e-accept.mjs", import.meta.url),
+    launcherCopy,
+  );
+  const stubBin = join(binDir, "e2e-accept");
+  writeFileSync(stubBin, "#!/usr/bin/env node\nconsole.log('STUB_OK:' + process.argv.slice(2).join(','));\n");
+  chmodSync(stubBin, 0o755);
+
+  try {
+    const res = spawnSync(process.execPath, [launcherCopy, "doctor", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ""}` },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(res.stdout.trim(), "STUB_OK:doctor,--json");
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

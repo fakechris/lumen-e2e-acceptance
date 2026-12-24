@@ -44,10 +44,14 @@
 }
 ```
 
-If you edit `contract.json` manually during step 2 (before running `run`), re-freeze its hash by running a tiny Node one-liner or passing `--requirements-json` to `e2e-accept contract`:
+If you edit the requirements list manually during step 2 (before running `run`), pass it back through `contract --requirements-json` so the SHA-256 `hash` is re-frozen cleanly:
 
 ```bash
-node -e 'import("./src/contract.mjs").then(m => m.saveContract("/tmp/accept-run/contract.json", JSON.parse(fs.readFileSync("/tmp/accept-run/contract.json","utf8"))))'
+$E2E_ACCEPT contract \
+  --id "acc-20261223-checkout" \
+  --requirements-json /tmp/accept-run/requirements.json \
+  --cwd /path/to/repo \
+  --out /tmp/accept-run
 ```
 
 ## 2. 16-Dimension Policy Table
