@@ -39,7 +39,7 @@ $E2E_ACCEPT progress --serve --port 0
 $E2E_ACCEPT progress --list
 ```
 
-If any CLI command outputs `liveUrl` (an active local Hub server is running), share that URL with the user. During `run`, live screenshots update on every assertion; playable MP4 video appears automatically once `run` / `polish` finishes.
+If any CLI command outputs `liveUrl` (an active local Hub server is running), share that URL with the user. Recording defaults to crash-resilient **segmented `page.screencast` MP4 chunks** (`segments/<surface>/` + `manifest.json`, 10s chunks, real-clock paced, auto-restarting FFmpeg with gap tracking if killed; `--record-mode legacy` opts back into `context.recordVideo`). Click any **Scenarios & Todo** item in `live-report.html` to open its live-updating detail drawer (keeps updating in the background without closing), and watch finalized 10s video segments as they arrive.
 
 ## 6-Stage Acceptance Workflow
 

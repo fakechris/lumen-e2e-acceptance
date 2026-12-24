@@ -3,7 +3,7 @@
  * Zero external binary wrappers — resolves playwright-core, Chromium/Chrome, ffmpeg, and ffprobe directly.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 
@@ -208,14 +208,24 @@ export async function launchBrowser(opts = {}) {
 
 export async function runDoctor() {
   let pwOk = false;
+  let pwVersion = null;
   let browserOk = false;
+  let screencastOk = false;
   let browserPath = null;
   let browserErr = "";
   try {
     const { chromium } = await import("playwright-core");
     pwOk = true;
+    try {
+      const pwPkg = JSON.parse(readFileSync(new URL("../node_modules/playwright-core/package.json", import.meta.url), "utf8"));
+      pwVersion = pwPkg.version || null;
+    } catch { /* ignore */ }
     browserPath = await resolveChromiumExecutable(chromium);
     const b = await launchBrowser();
+    const ctx = await b.newContext();
+    const p = await ctx.newPage();
+    screencastOk = Boolean(p.screencast && typeof p.screencast.start === "function");
+    await ctx.close();
     await b.close();
     browserOk = true;
   } catch (e) {
@@ -230,6 +240,8 @@ export async function runDoctor() {
     node: process.version,
     nodeOk,
     playwrightCore: pwOk,
+    ...(pwVersion ? { playwrightVersion: pwVersion } : {}),
+    screencastApi: screencastOk,
     chromiumExecutable: browserPath || "not found",
     chromiumLaunch: browserOk,
     ...(browserErr ? { browserError: browserErr } : {}),

@@ -48,7 +48,8 @@
 - **100% 自研原生视频精修 (`polish`)**：内置纯 Node `zlib` 自编码 RGBA PNG 快进徽标（`>> 4x FAST`，即使精简版 FFmpeg 未编译 `libfreetype` 也能稳定渲染）+ 分段 `trim/setpts/crop/scale` 滤镜链，自动对 `>2.2s` 的大模型/异步等待做 `4x` 快进、对焦点控件平滑放大、打上防 `yuv420p` 色度渗漏的 `#111318` 脱敏遮罩，并将所有断言 `videoAtMs` 精确重映射回 `report.html`。
 - **多标签页/弹窗录制 & 失败现场切片**：原生监听 OAuth / 审计新窗口（`recording-popup-1.mp4`），并对每条失败断言自动截取前后 3 秒短视频（`failures/<id>.mp4`）。
 - **防盲区质量信号与黑盒独立准则 (v2.1)**：手动传入 `dimensions` 时强制与自动推断策略求并集（需显式 `dimensionWaivers` 才能豁免）；输出 `qualitySignals` 告警（弱 `textIncludes` 占比、非 happy 维度占比、有 `baseCommit` 时过度依赖 `m3`）；`probe` 支持目标集跑完即早退以大幅提速；`polish` 默认 `--max-zooms 12`、`--crf 25` 控制体积；并严禁照抄仓库现有单测文件构造验收用例。
-- **默认开启的多 Agent 实时看板 Hub (v2.2)**：所有阶段默认自动写入 `live-report.html`、`live-state.json`、`live-history.jsonl`，并按 `runId = sha256(resolve(outDir)).slice(0, 12)` 原子注册独立卡片到 `~/.e2e-acceptance/runs/<runId>.json`（零锁并发无冲突；`--no-live` 或 `E2E_LIVE=0` 可关闭，`CI=true` 自动跳过全局注册）。运行 `e2e-accept progress --serve`（**无需传 `--dir`**）即可一屏总览本机所有并发/近期 run，按 `running` / `stale`（默认 1 小时）/ `FAIL` / `Done` 筛选，点进 `/runs/<runId>/live-report.html` 实时看截图与 `red → green` / `refuted → proven` 恢复时间线，录屏完成后自动解锁可拖动 MP4 播放器。
+- **默认开启的多 Agent 实时看板 Hub (v2.2–v2.3)**：所有阶段默认自动写入 `live-report.html`、`live-state.json`、`live-history.jsonl`，并按 `runId = sha256(resolve(outDir)).slice(0, 12)` 原子注册独立卡片到 `~/.e2e-acceptance/runs/<runId>.json`（零锁并发无冲突；`--no-live` 或 `E2E_LIVE=0` 可关闭，`CI=true` 自动跳过全局注册）。运行 `e2e-accept progress --serve`（**无需传 `--dir`**）即可一屏总览本机所有并发/近期 run；点击任意 **Scenarios & Todo** 行可弹出**实时刷新详情抽屉**（期望/实测对比、截图放大、`red → green` 标记，后台刷新不会关闭抽屉），并可直接点播已落盘的 10 秒视频切片。
+- **抗崩溃原生分段录制 (v2.3)**：基于 Playwright 公开 `page.screencast` API（要求 `playwright-core >= 1.64`）+ FFmpeg 10 秒 MP4 分段（`segments/<surface>/manifest.json`），**全程不重建 `BrowserContext`**（完整保留内存态、SSE、WebSocket 与草稿）。采用真实时钟补帧（静态页面等待 60 秒依然占满 60 秒时间轴）；编码器崩溃或被强杀后，已完成分段完好保留、记录 `gaps[]` 并自动重启编码器，**绝不中断业务验收**；结尾零重编码无损拼接 `recording.mp4`，失败 3 秒切片原生支持跨分段截取。（`--record-mode legacy` 可回退至 `context.recordVideo`。）
 
 ---
 

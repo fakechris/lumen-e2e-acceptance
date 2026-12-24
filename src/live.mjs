@@ -294,6 +294,8 @@ function emptyState(outDir, runId) {
     transitions: [],
     latestScreenshot: null,
     videoFile: null,
+    segments: [],
+    videoGaps: [],
     hasFinalReport: false,
     verdict: null,
     coverage: null,
@@ -620,6 +622,40 @@ export class LiveProgressTracker {
     this.flush();
   }
 
+  recordSegment(seg, manifest = null) {
+    if (!this.enabled || !seg?.file) return;
+    if (!Array.isArray(this.state.segments)) this.state.segments = [];
+    if (!this.state.segments.some((s) => s.file === seg.file)) {
+      this.state.segments.push({
+        id: seg.id,
+        file: seg.file,
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+        durationMs: seg.durationMs,
+        sizeBytes: seg.sizeBytes,
+      });
+      if (this.state.segments.length > 500) {
+        this.state.segments.shift();
+      }
+    }
+    if (Array.isArray(manifest?.gaps)) {
+      this.state.videoGaps = manifest.gaps;
+    }
+    this._recordHistory({ type: "segment", file: seg.file, startMs: seg.startMs, endMs: seg.endMs });
+    this.flush();
+  }
+
+  recordVideoGap(gap, manifest = null) {
+    if (!this.enabled || !gap) return;
+    if (!Array.isArray(this.state.videoGaps)) this.state.videoGaps = [];
+    this.state.videoGaps.push(gap);
+    if (manifest?.encoderRestarts !== undefined) {
+      this.state.encoderRestarts = manifest.encoderRestarts;
+    }
+    this._recordHistory({ type: "video_gap", ...gap });
+    this.flush();
+  }
+
   setFinalVerdict(verdictObj, { hasFinalReport = true } = {}) {
     if (!this.enabled || !verdictObj) return;
     this.state.verdict = verdictObj.verdict;
@@ -719,10 +755,30 @@ ${metaRefresh}
   .filters { display: flex; gap: 6px; }
   .fbtn { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 11px; }
   .fbtn.active { color: var(--text); border-color: var(--accent); }
-  .todo-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255,255,255,0.015); font-size: 12.5px; }
+  .todo-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255,255,255,0.015); font-size: 12.5px; cursor: pointer; transition: border-color .12s, background .12s; }
+  .todo-item:hover { border-color: rgba(56,189,248,0.65); background: rgba(56,189,248,0.05); }
+  .todo-item.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56,189,248,0.45); background: rgba(56,189,248,0.09); }
   .todo-item.fail { border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.07); }
   .todo-item.fixed { border-color: rgba(168,85,247,0.55); background: rgba(168,85,247,0.08); }
   .todo-item.running { border-color: rgba(56,189,248,0.55); background: rgba(56,189,248,0.08); }
+  .seg-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+  .seg-pill { font: 600 11px/1 ui-monospace, monospace; background: var(--panel-2); color: #bae6fd; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+  .seg-pill.active, .seg-pill:hover { border-color: var(--accent); background: rgba(56,189,248,0.16); }
+  .drawer-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 900; justify-content: flex-end; }
+  .drawer-backdrop.open { display: flex; }
+  .drawer-panel { width: min(560px, 94vw); height: 100vh; background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; box-shadow: -12px 0 40px rgba(0,0,0,0.5); }
+  .drawer-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .drawer-close { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 13px; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .a-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .a-card.fail { border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.06); }
+  .a-card.fixed { border-color: rgba(168,85,247,0.55); background: rgba(168,85,247,0.07); }
+  .kv-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .kv-box { background: #0d1017; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 11px/1.4 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; max-height: 110px; overflow-y: auto; }
+  .kv-lbl { display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; margin-bottom: 2px; }
+  .img-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.88); z-index: 1000; align-items: center; justify-content: center; padding: 20px; cursor: zoom-out; }
+  .img-modal.open { display: flex; }
+  .img-modal img { max-width: 95vw; max-height: 92vh; border-radius: 8px; border: 1px solid var(--border); }
   .badge { font: 700 10.5px/1 ui-monospace, monospace; padding: 3px 7px; border-radius: 999px; white-space: nowrap; }
   .b-pass { background: rgba(34,197,94,0.18); color: #4ade80; }
   .b-fixed { background: rgba(168,85,247,0.22); color: #d8b4fe; }
@@ -781,21 +837,128 @@ ${metaRefresh}
       </section>
       <section class="card" id="mediaCard">
         <h2><span id="mediaHeading">Live Preview</span><span id="shotLabel" style="font-family:ui-monospace,monospace;font-size:11px"></span></h2>
-        <div id="videoHint" class="info-box" style="display:none">Recording is flushed when <b>run</b> closes — live screenshots update below on every assertion, and the playable MP4 unlocks automatically after <b>run</b> / <b>polish</b>.</div>
+        <div id="videoHint" class="info-box" style="display:none">Segmented recording active — finalized 10s MP4 chunks unlock below as they complete; live screenshots update on every assertion.</div>
+        <div id="segmentsStrip" class="seg-strip" style="display:none"></div>
         <video id="videoPlayer" class="vid" controls playsinline style="display:none"></video>
-        <img id="latestShot" class="shot" alt="Latest captured screenshot" style="display:none" />
+        <img id="latestShot" class="shot" alt="Latest captured screenshot" style="display:none;cursor:zoom-in" />
       </section>
     </div>
   </div>
 </div>
+<div class="drawer-backdrop" id="todoDrawer">
+  <div class="drawer-panel" role="dialog" aria-label="Scenario details">
+    <div class="drawer-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong id="drTitle" style="font-size:14.5px"></strong>
+          <span id="drBadge" class="badge b-pending"></span>
+        </div>
+        <div id="drMeta" style="font-size:11.5px;color:var(--muted);margin-top:3px"></div>
+      </div>
+      <button class="drawer-close" id="drClose" title="Close (Esc)">✕ Close</button>
+    </div>
+    <div class="drawer-body" id="drBody"></div>
+  </div>
+</div>
+<div class="img-modal" id="imgModal"><img id="modalImg" alt="Zoomed screenshot" /></div>
 <script>
 const STAGES = ${JSON.stringify(LIVE_STAGES)};
 const IS_HUB_ROUTE = location.pathname.startsWith('/runs/');
 let STATE = ${safeJson};
 let FILTER = 'all';
+let SELECTED_TODO_ID = null;
+let ACTIVE_VIDEO_SRC = null;
 
 const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const fmtTime = (iso) => iso ? iso.slice(11, 19) + 'Z' : '';
+const fmtSec = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const fmtVal = (v) => v === undefined || v === null ? '—' : (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+
+const imgModal = document.getElementById('imgModal');
+const modalImg = document.getElementById('modalImg');
+imgModal.onclick = () => imgModal.classList.remove('open');
+window.__zoomShot__ = (src) => { modalImg.src = src; imgModal.classList.add('open'); };
+document.getElementById('latestShot').onclick = () => {
+  const s = document.getElementById('latestShot').src;
+  if (s) window.__zoomShot__(s);
+};
+
+const drawer = document.getElementById('todoDrawer');
+const closeDrawer = () => { SELECTED_TODO_ID = null; drawer.classList.remove('open'); document.querySelectorAll('.todo-item.selected').forEach(el => el.classList.remove('selected')); };
+document.getElementById('drClose').onclick = closeDrawer;
+drawer.onclick = (e) => { if (e.target === drawer) closeDrawer(); };
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (imgModal.classList.contains('open')) imgModal.classList.remove('open');
+    else if (SELECTED_TODO_ID) closeDrawer();
+  }
+});
+
+window.__openTodo__ = (id) => {
+  SELECTED_TODO_ID = id;
+  renderDrawer(STATE);
+  drawer.classList.add('open');
+  document.querySelectorAll('.todo-item').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+};
+
+window.__selectVideo__ = (src) => {
+  ACTIVE_VIDEO_SRC = src;
+  const videoEl = document.getElementById('videoPlayer');
+  if (videoEl.getAttribute('data-src') !== src) {
+    videoEl.src = src;
+    videoEl.setAttribute('data-src', src);
+  }
+  videoEl.style.display = 'block';
+  document.querySelectorAll('.seg-pill').forEach(p => p.classList.toggle('active', p.dataset.src === src));
+};
+
+function renderDrawer(st) {
+  if (!SELECTED_TODO_ID) return;
+  const item = (st.todo || []).find(t => t.id === SELECTED_TODO_ID);
+  if (!item) return;
+  const body = document.getElementById('drBody');
+  const prevScroll = body.scrollTop;
+  document.getElementById('drTitle').textContent = item.id + ' · ' + item.title;
+  const b = document.getElementById('drBadge');
+  const bCls = item.status === 'retrying' ? 'running' : item.status === 'inconclusive' ? 'pending' : item.status;
+  b.className = 'badge b-' + bCls;
+  b.textContent = item.status;
+  document.getElementById('drMeta').textContent =
+    'covers ' + ((item.covers || []).join(', ') || '—') +
+    (item.total ? ' · ' + (item.passed || 0) + '/' + item.total + ' passed' : '') +
+    (st.overallStatus === 'running' ? ' · live updating' : '');
+
+  const asserts = Object.values(st.assertions || {}).filter(a =>
+    a.scenarioId === item.id || (item.kind === 'requirement' && (a.covers || []).includes(item.id))
+  );
+  if (asserts.length === 0) {
+    body.innerHTML = '<div class="info-box">No assertions executed yet for <b>' + esc(item.id) + '</b>. This drawer updates live automatically as assertions complete.</div>';
+    return;
+  }
+  body.innerHTML = asserts.map(a => {
+    const cls = !a.passed ? 'fail' : a.fixed ? 'fixed' : '';
+    const fBadge = a.falsifiability === 'proven' ? '<span class="badge b-pass">proven</span>'
+      : a.falsifiability === 'refuted' ? '<span class="badge b-fail">refuted</span>'
+      : '<span class="badge b-pending">' + esc(a.falsifiability || 'declared') + '</span>';
+    const fixBadge = a.fixed ? ' <span class="badge b-fixed">red→green</span>' : '';
+    const shotHtml = a.screenshot
+      ? '<img src="' + esc(a.screenshot) + '" style="width:100%;max-height:160px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#000;cursor:zoom-in" onclick="window.__zoomShot__(\\'' + esc(a.screenshot) + '\\')" />'
+      : '';
+    return '<div class="a-card ' + cls + '">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<div><b>' + esc(a.id) + '</b> · <span style="color:var(--muted)">' + esc(a.kind || 'assert') + (a.matcher ? '.' + esc(a.matcher) : '') + '</span></div>' +
+        '<div><span class="badge ' + (a.passed ? 'b-pass' : 'b-fail') + '">' + (a.passed ? 'PASS' : 'FAIL') + '</span> ' + fBadge + fixBadge + '</div>' +
+      '</div>' +
+      '<div>' + esc(a.fact || '') + '</div>' +
+      '<div class="kv-row">' +
+        '<div class="kv-box"><span class="kv-lbl">Expected</span>' + esc(fmtVal(a.expected)) + '</div>' +
+        '<div class="kv-box"><span class="kv-lbl">Actual</span>' + esc(fmtVal(a.actual)) + '</div>' +
+      '</div>' +
+      shotHtml +
+    '</div>';
+  }).join('');
+  body.scrollTop = prevScroll;
+}
 
 document.querySelectorAll('.fbtn').forEach(btn => {
   btn.onclick = () => {
@@ -879,9 +1042,9 @@ function render(st) {
   });
   document.getElementById('todoList').innerHTML = todos.length
     ? todos.map(t =>
-        '<div class="todo-item ' + esc(t.status) + '">' +
+        '<div class="todo-item ' + esc(t.status) + (SELECTED_TODO_ID === t.id ? ' selected' : '') + '" data-id="' + esc(t.id) + '" onclick="window.__openTodo__(\\'' + esc(t.id) + '\\')">' +
           '<div style="flex:1"><b>' + esc(t.id) + '</b> ' + esc(t.title) +
-          '<div style="font-size:11px;color:var(--muted)">covers ' + esc((t.covers || []).join(', ')) + (t.total ? ' · ' + t.passed + '/' + t.total + ' passed' : '') + '</div></div>' +
+          '<div style="font-size:11px;color:var(--muted)">covers ' + esc((t.covers || []).join(', ')) + (t.total ? ' · ' + t.passed + '/' + t.total + ' passed' : '') + ' · click for details</div></div>' +
           '<span class="badge b-' + esc(t.status === 'retrying' ? 'running' : t.status === 'inconclusive' ? 'pending' : t.status) + '">' + esc(t.status) + '</span>' +
         '</div>'
       ).join('')
@@ -905,18 +1068,34 @@ function render(st) {
     : '<div style="color:var(--muted);font-size:12px">No failures or red→green transitions yet.</div>';
 
   const videoHint = document.getElementById('videoHint');
+  const stripEl = document.getElementById('segmentsStrip');
   const videoEl = document.getElementById('videoPlayer');
   const shotEl = document.getElementById('latestShot');
   const labelEl = document.getElementById('shotLabel');
-  if (st.videoFile) {
+  const segs = Array.isArray(st.segments) ? st.segments : [];
+  if (st.videoFile || segs.length > 0) {
     videoHint.style.display = 'none';
-    if (videoEl.getAttribute('data-src') !== st.videoFile) {
-      videoEl.src = st.videoFile;
-      videoEl.setAttribute('data-src', st.videoFile);
+    const pills = [];
+    if (st.videoFile) pills.push({ label: 'Full (' + st.videoFile + ')', src: st.videoFile });
+    segs.slice(-12).forEach((sg, i) => {
+      pills.push({ label: 'Seg ' + (segs.length > 12 ? segs.length - 12 + i : i) + ' ' + fmtSec(sg.startMs) + '-' + fmtSec(sg.endMs), src: sg.file });
+    });
+    stripEl.style.display = pills.length > 1 ? 'flex' : 'none';
+    const chosen = ACTIVE_VIDEO_SRC && pills.some(p => p.src === ACTIVE_VIDEO_SRC)
+      ? ACTIVE_VIDEO_SRC
+      : (st.videoFile || segs.at(-1).file);
+    ACTIVE_VIDEO_SRC = chosen;
+    stripEl.innerHTML = pills.map(p =>
+      '<button class="seg-pill' + (p.src === chosen ? ' active' : '') + '" data-src="' + esc(p.src) + '" onclick="window.__selectVideo__(\\'' + esc(p.src) + '\\')">' + esc(p.label) + '</button>'
+    ).join('');
+    if (videoEl.getAttribute('data-src') !== chosen) {
+      videoEl.src = chosen;
+      videoEl.setAttribute('data-src', chosen);
     }
     videoEl.style.display = 'block';
-    document.getElementById('mediaHeading').textContent = 'Recording & Latest Frame';
+    document.getElementById('mediaHeading').textContent = st.videoFile ? 'Recording & Latest Frame' : 'Live Video Segments (' + segs.length + ')';
   } else {
+    stripEl.style.display = 'none';
     videoEl.style.display = 'none';
     videoHint.style.display = running ? 'block' : 'none';
     document.getElementById('mediaHeading').textContent = 'Latest Captured Frame';
@@ -929,6 +1108,8 @@ function render(st) {
     shotEl.style.display = 'none';
     labelEl.textContent = '';
   }
+
+  if (SELECTED_TODO_ID) renderDrawer(st);
 
   if (!running) {
     const mr = document.querySelector('meta[data-live-refresh]');
