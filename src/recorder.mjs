@@ -15,6 +15,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { findFfmpeg, findFfprobe, launchBrowser, probeVideoDurationMs } from "./browser.mjs";
+import {
+  SegmentedScreencastRecorder,
+  concatFromManifest,
+  sliceFromManifest,
+  supportsPlaywrightScreencast,
+} from "./segmented-recorder.mjs";
 import { OVERLAY_INIT_SCRIPT } from "./overlay.mjs";
 
 const DEFAULT_SECRET_PATTERNS = [
@@ -251,6 +257,9 @@ export async function executeSpec({
   contract = null,
   outDir,
   recordVideo = true,
+  recordMode = "segmented",
+  segmentSec = 10,
+  recordFps = 12,
   captureArtifacts = true,
   transcodeMp4 = true,
   baseUrlOverride = null,
@@ -279,13 +288,19 @@ export async function executeSpec({
     ? spec.redactSelectors
     : ['input[type="password"]', "[data-redact]"];
 
+  const ffmpegAvailable = Boolean(findFfmpeg());
+  const useSegmented =
+    recordVideo && recordMode !== "legacy" && ffmpegAvailable;
+  const useLegacyRecordVideo = recordVideo && !useSegmented;
+
   const browser = await launchBrowser({ headless });
   const events = [];
   const netLogs = [];
   const consoleLogs = [];
   const redactionSpans = [];
   const vars = {};
-  const surfaces = new Map(); // surfaceName -> { page, video }
+  const surfaces = new Map(); // surfaceName -> { page, video, segRecorder? }
+  const segRecorders = new Map(); // surfaceName -> SegmentedScreencastRecorder
   let popupCount = 0;
   let reqSeq = 0;
 
@@ -293,7 +308,7 @@ export async function executeSpec({
     const context = await browser.newContext({
       viewport,
       ...(spec.extraHTTPHeaders ? { extraHTTPHeaders: spec.extraHTTPHeaders } : {}),
-      ...(recordVideo ? { recordVideo: { dir: outDir, size: viewport } } : {}),
+      ...(useLegacyRecordVideo ? { recordVideo: { dir: outDir, size: viewport } } : {}),
     });
 
     if (recordVideo) {
@@ -309,6 +324,34 @@ export async function executeSpec({
 
     const attachPageListeners = async (page, surfaceName) => {
       surfaces.set(surfaceName, { page, surfaceName });
+
+      if (useSegmented && supportsPlaywrightScreencast(page)) {
+        const sr = new SegmentedScreencastRecorder({
+          page,
+          outDir,
+          surface: surfaceName,
+          width: viewport.width,
+          height: viewport.height,
+          fps: recordFps,
+          segmentSec,
+          onSegment: (seg, manifest) => {
+            if (liveTracker && surfaceName === "main" && typeof liveTracker.recordSegment === "function") {
+              liveTracker.recordSegment(seg, manifest);
+            }
+          },
+          onGap: (gap, manifest) => {
+            if (liveTracker && surfaceName === "main" && typeof liveTracker.recordVideoGap === "function") {
+              liveTracker.recordVideoGap(gap, manifest);
+            }
+          },
+        });
+        segRecorders.set(surfaceName, sr);
+        try {
+          await sr.start();
+        } catch {
+          // Recording faults never abort acceptance
+        }
+      }
 
       if (recordVideo) {
         try {
@@ -1328,7 +1371,16 @@ export async function executeSpec({
 
     // Collect video handles for main and any popup surfaces before closing context
     const surfaceVideoHandles = [];
-    if (recordVideo) {
+    const segManifests = {};
+    if (useSegmented) {
+      for (const [sName, sr] of segRecorders.entries()) {
+        try {
+          segManifests[sName] = await sr.stop();
+        } catch {
+          segManifests[sName] = sr.manifest;
+        }
+      }
+    } else if (useLegacyRecordVideo) {
       for (const [sName, entry] of surfaces.entries()) {
         const vid = entry.page.video();
         if (vid) surfaceVideoHandles.push({ surfaceName: sName, video: vid });
@@ -1339,12 +1391,80 @@ export async function executeSpec({
 
     // Persist videos & calibrate videoOffsetMs via ffprobe
     const surfaceVideos = {};
+    const videoGaps = [];
     let videoFile = null;
     let videoPath = null;
     let videoOffsetMs = 0;
     let alignment = "unrecorded";
+    let evidenceStatus = recordVideo ? "complete" : "unrecorded";
+    let videoManifest = null;
 
-    if (recordVideo) {
+    if (useSegmented) {
+      const ffmpeg = findFfmpeg();
+      for (const [surfaceName, manifest] of Object.entries(segManifests)) {
+        const baseStem = surfaceName === "main" ? "recording" : `recording-${surfaceName}`;
+        const mp4Path = join(outDir, `${baseStem}.mp4`);
+        const concatRes = concatFromManifest(
+          join(outDir, "segments", surfaceName, "manifest.json"),
+          mp4Path,
+          ffmpeg,
+        );
+        if (concatRes.ok) {
+          surfaceVideos[surfaceName] = `${baseStem}.mp4`;
+          if (surfaceName === "main") {
+            videoFile = `${baseStem}.mp4`;
+            videoPath = mp4Path;
+            alignment = manifest.gaps?.length ? "screencast-segmented-with-gaps" : "screencast-segmented";
+          }
+        } else if (manifest.segments?.length > 0) {
+          // Segments remain independently playable even if derived concat fails
+          surfaceVideos[surfaceName] = manifest.segments[0].file;
+          if (surfaceName === "main") {
+            evidenceStatus = "segmented_only";
+            alignment = "screencast-segmented-only";
+          }
+        } else if (surfaceName === "main") {
+          evidenceStatus = "degraded";
+        }
+        if (surfaceName === "main") {
+          videoManifest = `segments/${surfaceName}/manifest.json`;
+          if (Array.isArray(manifest.gaps) && manifest.gaps.length > 0) {
+            videoGaps.push(...manifest.gaps);
+            if (evidenceStatus === "complete") evidenceStatus = "degraded_gaps";
+          }
+        }
+      }
+
+      // Apply exact 1:1 timestamps (segmented screencast is real-clock paced)
+      for (const a of flatAssertions) {
+        a.videoAtMs = Math.max(0, a.atMs);
+      }
+      for (const sc of scenarioReports) {
+        sc.videoStartMs = Math.max(0, sc.startMs);
+        sc.videoEndMs = Math.max(sc.videoStartMs + 100, sc.endMs);
+      }
+
+      // Extract 3-second failure clips directly from segments manifest (works across segment boundaries!)
+      if (ffmpeg && segManifests.main?.segments?.length > 0) {
+        const mainManifestPath = join(outDir, "segments", "main", "manifest.json");
+        const failedAssertions = flatAssertions.filter((a) => !a.passed);
+        if (failedAssertions.length > 0) {
+          mkdirSync(failuresDir, { recursive: true });
+          for (const fa of failedAssertions) {
+            const clipRel = `failures/${fa.id}.mp4`;
+            const clipAbs = join(outDir, clipRel);
+            const sliceRes = sliceFromManifest({
+              manifestPath: mainManifestPath,
+              startMs: Math.max(0, fa.videoAtMs - 1500),
+              endMs: fa.videoAtMs + 1500,
+              outPath: clipAbs,
+              ffmpegPath: ffmpeg,
+            });
+            fa.failureClip = sliceRes.ok ? clipRel : null;
+          }
+        }
+      }
+    } else if (useLegacyRecordVideo) {
       const ffmpeg = transcodeMp4 ? findFfmpeg() : null;
       const ffprobe = findFfprobe();
 
@@ -1482,6 +1602,10 @@ export async function executeSpec({
       durationMs,
       videoOffsetMs,
       alignment,
+      evidenceStatus,
+      recordMode: useSegmented ? "segmented" : useLegacyRecordVideo ? "legacy" : "none",
+      ...(videoManifest ? { videoManifest } : {}),
+      ...(videoGaps.length ? { videoGaps } : {}),
       videoFile,
       surfaceVideos,
       passed: passedCount,

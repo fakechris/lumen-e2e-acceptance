@@ -96,3 +96,10 @@ export {
   startLiveServer,
   writeServerInfo,
 } from "./live.mjs";
+
+export {
+  SegmentedScreencastRecorder,
+  concatFromManifest,
+  sliceFromManifest,
+  supportsPlaywrightScreencast,
+} from "./segmented-recorder.mjs";

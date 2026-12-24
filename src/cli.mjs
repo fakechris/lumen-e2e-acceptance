@@ -302,6 +302,9 @@ export async function runCli(argv) {
       contract: contractRes.contract,
       outDir,
       recordVideo: flags["no-video"] !== true,
+      recordMode: flags["record-mode"] ? String(flags["record-mode"]) : "segmented",
+      segmentSec: parseOptionalNumber(flags["segment-sec"], 10),
+      recordFps: parseOptionalNumber(flags["record-fps"], 12),
       captureArtifacts: true,
       liveTracker: live.enabled ? live : null,
       headless: flags.headed !== true,
@@ -789,6 +792,9 @@ export async function runCli(argv) {
       contract,
       outDir,
       recordVideo: true,
+      recordMode: flags["record-mode"] ? String(flags["record-mode"]) : "segmented",
+      segmentSec: parseOptionalNumber(flags["segment-sec"], 10),
+      recordFps: parseOptionalNumber(flags["record-fps"], 12),
       captureArtifacts: true,
       liveTracker: live.enabled ? live : null,
       headless: flags.headed !== true,
@@ -884,7 +890,7 @@ export async function runCli(argv) {
     process.exit(result.exitCode);
   }
 
-  console.log(`@lumenopen/e2e-acceptance v2.2 CLI (e2e-accept)
+  console.log(`@lumenopen/e2e-acceptance v2.3 CLI (e2e-accept)
 
 6-Stage Anti-Slacking E2E Acceptance Pipeline:
   e2e-accept doctor
@@ -902,6 +908,9 @@ export async function runCli(argv) {
   e2e-accept smoke      [--out <dir>]
 
 Options:
+  --record-mode <mode>    segmented (default, page.screencast + 10s MP4 chunks) | legacy (context.recordVideo)
+  --segment-sec <N>       Segment length in seconds for segmented recording (default: 10)
+  --record-fps <N>        Capture FPS for segmented recording (default: 12)
   --no-live / E2E_LIVE=0  Disable default-on live dashboard & run registry writes
   --stale-min <N>         Mark idle running runs as stale after N minutes (default: 60)
   --max-zooms <N>         Cap camera zoom windows in polish (default: 12; prioritizes fail/refuted/negative/error)

@@ -9,19 +9,25 @@ import test from "node:test";
 import {
   DEFAULT_STALE_MS,
   LiveProgressTracker,
+  SegmentedScreencastRecorder,
   adjudicate,
   appendVerifierGapsToContract,
   buildBlindEvidenceBundle,
   buildPolishPlan,
   computeContractHash,
+  concatFromManifest,
   createContract,
   executeSpec,
+  findFfmpeg,
   isLiveEnabled,
+  launchBrowser,
   listRegisteredRuns,
   mapVideoMsToEditedMs,
+  probeVideoDurationMs,
   readActiveServerInfo,
   renderFastForwardBadgePng,
   runProbes,
+  sliceFromManifest,
   startLiveServer,
   validateContract,
   validateSpec,
@@ -512,6 +518,116 @@ test("v2.2 multi-agent live registry isolates concurrent runs, marks 1h stale, a
     rmSync(home, { recursive: true, force: true });
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test("v2.3 SegmentedScreencastRecorder keeps real-clock duration on static page and recovers from SIGKILL", async () => {
+  if (!findFfmpeg()) return;
+  const dir = mkdtempSync(join(tmpdir(), "e2e-seg-rec-"));
+  const browser = await launchBrowser({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
+    const page = await context.newPage();
+    await page.setContent('<body style="background:#111827;color:#e5e7eb;font:24px sans-serif;padding:40px">Static Test Page</body>');
+
+    const sr = new SegmentedScreencastRecorder({
+      page,
+      outDir: dir,
+      surface: "main",
+      width: 640,
+      height: 360,
+      fps: 10,
+      segmentSec: 2,
+      keyframeSec: 1,
+    });
+    const started = await sr.start();
+    assert.equal(started, true);
+
+    // Stay completely static for ~2.6s so at least 1 segment completes, then SIGKILL encoder
+    await page.waitForTimeout(2600);
+    const encPid = sr.getEncoderPid();
+    assert.ok(encPid);
+    process.kill(encPid, "SIGKILL");
+
+    // Wait for automatic restart + more frames on the same live page
+    await page.setContent('<body style="background:#064e3b;color:#ecfdf5;font:24px sans-serif;padding:40px">After SIGKILL</body>');
+    await page.waitForTimeout(3400);
+    const manifest = await sr.stop();
+
+    assert.ok(manifest.segments.length >= 2, `Expected >= 2 segments, got ${manifest.segments.length}`);
+    assert.ok(manifest.encoderRestarts >= 1, `Expected encoder restart after SIGKILL`);
+    assert.ok(manifest.gaps.length >= 1, `Expected recorded video gap after SIGKILL`);
+
+    // Verify completed segments are independently decodable and real-clock paced (>= 2.5s total)
+    let totalProbed = 0;
+    for (const seg of manifest.segments) {
+      const d = probeVideoDurationMs(join(dir, seg.file));
+      assert.ok(d && d > 200, `Segment ${seg.file} must be valid playable MP4, got ${d}`);
+      totalProbed += d;
+    }
+    assert.ok(totalProbed >= 2500, `Expected real-clock duration >= 2.5s on static page, got ${totalProbed}ms`);
+
+    // Verify lossless concat & cross-segment slice directly from manifest
+    const concatOut = join(dir, "recording.mp4");
+    const cRes = concatFromManifest(sr.manifestPath, concatOut);
+    assert.equal(cRes.ok, true);
+    assert.equal(existsSync(concatOut), true);
+    assert.ok((probeVideoDurationMs(concatOut) || 0) >= 2500);
+
+    const boundaryMs = manifest.segments[0].endMs;
+    const clipOut = join(dir, "cross-seg.mp4");
+    const sRes = sliceFromManifest({
+      manifestPath: sr.manifestPath,
+      startMs: Math.max(0, boundaryMs - 600),
+      endMs: boundaryMs + 600,
+      outPath: clipOut,
+    });
+    assert.equal(sRes.ok, true);
+    assert.equal(existsSync(clipOut), true);
+    assert.ok((probeVideoDurationMs(clipOut) || 0) >= 200);
+
+    await context.close();
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.3 live-report.html interactive Scenarios & Todo drawer stays open and updates live", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-live-drawer-"));
+  const live = new LiveProgressTracker(dir, { enabled: true, title: "Drawer Live Check", registry: false });
+  live.seedScenarios([{ id: "S1", title: "Save Draft", covers: ["R1"], steps: [{ expect: [{ id: "A1" }] }] }]);
+  live.stageStart("run", "Round 1");
+  live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Draft saved", passed: false, actual: "empty", expected: "hello" });
+
+  const srv = await startLiveServer({ dir, port: 0, useServerFile: false });
+  const browser = await launchBrowser({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const errs = [];
+    page.on("pageerror", (e) => errs.push(`pageerror:${e.message}`));
+    page.on("console", (m) => { if (m.type() === "error") errs.push(`console:${m.text()}`); });
+
+    await page.goto(srv.url, { waitUntil: "networkidle" });
+    // Click scenario row to open slide-over detail drawer
+    await page.click('.todo-item[data-id="S1"]');
+    await page.waitForSelector("#todoDrawer.open");
+    assert.ok((await page.innerText("#drBody")).includes("empty"));
+
+    // Mutate state in background (red -> green) while drawer stays open!
+    live.stageStart("run", "Round 2");
+    live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Draft saved", passed: true, actual: "hello", expected: "hello" });
+    await page.waitForTimeout(2100);
+
+    // Drawer must still be open AND display the updated green actual value!
+    assert.equal(await page.evaluate(() => document.getElementById("todoDrawer").classList.contains("open")), true);
+    const bodyText = await page.innerText("#drBody");
+    assert.ok(bodyText.includes("hello") && bodyText.includes("red→green"), `Unexpected drawer body: ${bodyText}`);
+    assert.equal(errs.length, 0, `Unexpected browser errors: ${errs.join("; ")}`);
+  } finally {
+    await browser.close();
+    await new Promise((r) => srv.server.close(r));
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

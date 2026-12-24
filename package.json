@@ -1,6 +1,6 @@
 {
   "name": "@lumenopen/e2e-acceptance",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Self-contained E2E BDD acceptance skill & CLI: frozen requirement contracts, anti-slacking declarative specs, falsifiability mutation probes, blind verifier, native FFmpeg video polish, and dual-layer timeline HTML reports.",
   "license": "MIT",
   "type": "module",
@@ -32,7 +32,8 @@
     "./verifier": "./src/verifier.mjs",
     "./polish": "./src/polish.mjs",
     "./report-html": "./src/report-html.mjs",
-    "./live": "./src/live.mjs"
+    "./live": "./src/live.mjs",
+    "./segmented-recorder": "./src/segmented-recorder.mjs"
   },
   "files": [
     "assets/",
@@ -66,6 +67,6 @@
     "lumenopen"
   ],
   "dependencies": {
-    "playwright-core": "^1.52.0"
+    "playwright-core": "^1.64.0"
   }
 }
