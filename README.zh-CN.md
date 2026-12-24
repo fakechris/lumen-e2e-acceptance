@@ -48,7 +48,7 @@
 - **100% 自研原生视频精修 (`polish`)**：内置纯 Node `zlib` 自编码 RGBA PNG 快进徽标（`>> 4x FAST`，即使精简版 FFmpeg 未编译 `libfreetype` 也能稳定渲染）+ 分段 `trim/setpts/crop/scale` 滤镜链，自动对 `>2.2s` 的大模型/异步等待做 `4x` 快进、对焦点控件平滑放大、打上防 `yuv420p` 色度渗漏的 `#111318` 脱敏遮罩，并将所有断言 `videoAtMs` 精确重映射回 `report.html`。
 - **多标签页/弹窗录制 & 失败现场切片**：原生监听 OAuth / 审计新窗口（`recording-popup-1.mp4`），并对每条失败断言自动截取前后 3 秒短视频（`failures/<id>.mp4`）。
 - **防盲区质量信号与黑盒独立准则 (v2.1)**：手动传入 `dimensions` 时强制与自动推断策略求并集（需显式 `dimensionWaivers` 才能豁免）；输出 `qualitySignals` 告警（弱 `textIncludes` 占比、非 happy 维度占比、有 `baseCommit` 时过度依赖 `m3`）；`probe` 支持目标集跑完即早退以大幅提速；`polish` 默认 `--max-zooms 12`、`--crf 25` 控制体积；并严禁照抄仓库现有单测文件构造验收用例。
-- **可选实时可视化进度看板（`--live` / `E2E_LIVE=1`）**：边测边原子刷新 `live-report.html`、`live-state.json` 与 `live-history.jsonl`，直观展示阶段进度条、可筛选 Todo 列表、中间变红与修复后 `red → green` / `refuted → proven` 恢复时间线、最新截图预览以及最终 `report.html` 入口（可用 `e2e-accept progress --dir <outDir> --serve` 零闪烁轮询打开）。
+- **默认开启的多 Agent 实时看板 Hub (v2.2)**：所有阶段默认自动写入 `live-report.html`、`live-state.json`、`live-history.jsonl`，并按 `runId = sha256(resolve(outDir)).slice(0, 12)` 原子注册独立卡片到 `~/.e2e-acceptance/runs/<runId>.json`（零锁并发无冲突；`--no-live` 或 `E2E_LIVE=0` 可关闭，`CI=true` 自动跳过全局注册）。运行 `e2e-accept progress --serve`（**无需传 `--dir`**）即可一屏总览本机所有并发/近期 run，按 `running` / `stale`（默认 1 小时）/ `FAIL` / `Done` 筛选，点进 `/runs/<runId>/live-report.html` 实时看截图与 `red → green` / `refuted → proven` 恢复时间线，录屏完成后自动解锁可拖动 MP4 播放器。
 
 ---
 
@@ -206,7 +206,8 @@ e2e-accept probe    --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contra
 e2e-accept polish   --dir /tmp/acc --idle-speed 4 --zoom 1.35 --max-zooms 12 --crf 25 --format mp4
 e2e-accept verifier --dir /tmp/acc --mode bundle   # 或配好 E2E_VERIFIER_API_KEY 后使用 --mode api
 e2e-accept judge    --dir /tmp/acc                 # 退出码: 0=PASS, 1=FAIL, 2=INCONCLUSIVE
-e2e-accept progress --dir /tmp/acc --serve         # 可选实时看板（配合 --live 或 E2E_LIVE=1）
+e2e-accept progress --serve                        # 多 Agent 实时总览 Hub（无需指定 --dir）
+e2e-accept progress --list                         # 终端查看所有运行中/近期 run
 
 # 4. 或一条命令串跑完整流水线
 e2e-accept verify-all --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contract.json --out /tmp/acc --polish

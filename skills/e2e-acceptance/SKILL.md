@@ -28,17 +28,18 @@ Do **not** fall back to legacy v1 `tools/e2e-acceptance` scripts found in other 
 7. **Never hide failures; re-run full contract after fixes.** Keep red segments and 3s failure clips intact as diagnostic proof. After fixing defects, re-run the entire spec under the **same** frozen `contract.hash` (`--prev-report` for history diff) until `0 failed` and `verdict === "PASS"`.
 8. **Black-box independence.** Derive `contract.json` and `scenario.spec.mjs` strictly from the user request, `git diff`, product UI (`recon`), and domain requirements — do **not** read or mirror existing repo unit/integration test files (`*_test.go`, `*.test.ts`, `*.spec.ts`, `test_*.py`) when inventing acceptance scenarios. Reusing the author's test cases reproduces the author's blind spots.
 
-## Optional Live Progress Dashboard (`--live`)
+## Live Multi-Run Progress Hub (Default On)
 
-Pass `--live` (or set `E2E_LIVE=1`) on any stage command to emit an auto-updating visual dashboard alongside your run (`live-report.html`, `live-state.json`, `live-history.jsonl`):
+Every stage automatically writes `live-report.html` / `live-state.json` / `live-history.jsonl` into `--out` and registers a lock-free per-run card in `~/.e2e-acceptance/runs/<runId>.json` (`runId = sha256(resolve(outDir)).slice(0, 12)`). Multiple agents running concurrently never collide. Opt out with `--no-live` or `E2E_LIVE=0` (`CI=true` skips the global registry automatically).
 
 ```bash
-export E2E_LIVE=1
-# Open live-report.html directly (auto-refreshes while running), OR serve with zero-flicker HTTP polling:
-$E2E_ACCEPT progress --dir /tmp/accept-run --serve --port 0
+# Watch all concurrent & recent runs (no --dir needed; 60m stale threshold):
+$E2E_ACCEPT progress --serve --port 0
+# Or inspect runs in the terminal:
+$E2E_ACCEPT progress --list
 ```
 
-It displays stage progress, overall percentage, scenario todo/filter (`All`/`Fail`/`Fixed`/`Todo`), `red→green` and `refuted→proven` recovery history, quality signals, latest screenshot, and a link to the final `report.html`.
+If any CLI command outputs `liveUrl` (an active local Hub server is running), share that URL with the user. During `run`, live screenshots update on every assertion; playable MP4 video appears automatically once `run` / `polish` finishes.
 
 ## 6-Stage Acceptance Workflow
 

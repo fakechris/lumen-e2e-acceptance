@@ -48,7 +48,7 @@ Injected automatically during recording: top-left requirement HUD (`R3 · S3 (3/
 - **100% Self-Contained Native Video Polish**: Built-in Node `zlib` RGBA PNG badge encoder (`>> 4x FAST`) + piecewise FFmpeg `trim/setpts/crop/scale` fast-forwards `>2.2s` async/LLM waits, zooms onto active controls, pads `#111318` privacy redactions for `yuv420p` chroma safety, and remaps every `videoAtMs` tick in `report.html` with millisecond precision.
 - **Multi-Surface & Failure Forensics**: Automatically tracks OAuth/audit popups (`main`, `popup-1`, …) and slices 3-second MP4 clips (`failures/<id>.mp4`) around any failing assertion.
 - **Anti-Blind-Spot Quality Signals & Black-Box Rule (v2.1)**: Unions manual `dimensions` with auto-inferred policy dimensions (requiring explicit `dimensionWaivers` to drop any), flags weak `textIncludes` / low non-happy / `m3`-only dominance ratios in `qualitySignals`, keeps probe runs fast via early-exit `stopAfterAssertionIds`, caps polish zooms (`--max-zooms 12`, `--crf 25`), and forbids mirroring existing repo unit tests.
-- **Opt-In Live Progress Dashboard (`--live` / `E2E_LIVE=1`)**: Incrementally emits `live-report.html`, `live-state.json`, and `live-history.jsonl` so you can watch stage progress, filter scenario todos, and inspect `red → green` and `refuted → proven` recoveries live (`e2e-accept progress --dir <outDir> --serve`).
+- **Default-On Multi-Agent Live Progress Hub (v2.2)**: Every stage automatically writes `live-report.html` / `live-state.json` / `live-history.jsonl` and registers its own lock-free card at `~/.e2e-acceptance/runs/<runId>.json` (opt out via `--no-live` or `E2E_LIVE=0`; `CI=true` skips the global registry). Run `e2e-accept progress --serve` (no `--dir` needed!) to watch **all concurrent runs** across repos, filter `Running`/`Stale` (1h)/`Failed`/`Done`, jump into per-run `/runs/<runId>/live-report.html` with live screenshots during `run` and playable MP4 once finalized, and inspect `red → green` / `refuted → proven` recoveries.
 
 ---
 
@@ -206,7 +206,8 @@ e2e-accept probe    --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contra
 e2e-accept polish   --dir /tmp/acc --idle-speed 4 --zoom 1.35 --max-zooms 12 --crf 25 --format mp4
 e2e-accept verifier --dir /tmp/acc --mode bundle   # or --mode api with E2E_VERIFIER_API_KEY
 e2e-accept judge    --dir /tmp/acc                 # exits 0=PASS, 1=FAIL, 2=INCONCLUSIVE
-e2e-accept progress --dir /tmp/acc --serve         # optional live dashboard (with --live or E2E_LIVE=1)
+e2e-accept progress --serve                        # live Multi-Run Hub (all concurrent runs; no --dir needed)
+e2e-accept progress --list                         # terminal summary of active & recent runs
 
 # Or run the entire pipeline in one command
 e2e-accept verify-all --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contract.json --out /tmp/acc --polish
