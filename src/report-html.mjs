@@ -250,8 +250,10 @@ document.querySelectorAll('.tab-btn').forEach(btn => { btn.onclick = () => switc
 // Top Reviewer Callout Strip
 const stripEl = document.getElementById('reviewStrip');
 const items = VERDICT?.reviewerNeedsToSee || [];
+const qWarnings = VERDICT?.qualitySignals?.warnings || [];
 if (VERDICT?.verdict === 'PASS') {
-  stripEl.innerHTML = '<span class="review-item ok">✓ All 8 acceptance gates satisfied — every must requirement has falsifiability-proven evidence.</span>';
+  stripEl.innerHTML = '<span class="review-item ok">✓ All 8 acceptance gates satisfied — every must requirement has falsifiability-proven evidence.</span>' +
+    qWarnings.map(w => '<span class="review-item warning">Signal: ' + esc(w) + '</span>').join('');
 } else if (items.length > 0) {
   stripEl.innerHTML = '<b style="color:var(--muted);font-size:11.5px">REVIEWER FOCUS:</b>' +
     items.map(it => '<span class="review-item ' + esc(it.severity || 'warning') + '">' + esc(it.text) + '</span>').join('');
@@ -516,11 +518,23 @@ if (VERDICT?.matrix?.length) {
 }
 
 if (VERDICT?.gates) {
-  gatesWrap.innerHTML = Object.entries(VERDICT.gates).map(([name, g]) =>
+  let gatesHtml = Object.entries(VERDICT.gates).map(([name, g]) =>
     '<div class="gate-row"><span class="badge ' + (g.passed ? 'pass' : 'fail') + '" style="margin-right:7px">' + (g.passed ? '✓' : '✕') + '</span><b>' + esc(name) + '</b>' +
     (g.details?.length ? '<ul>' + g.details.map(d => '<li>' + esc(d) + '</li>').join('') + '</ul>' : '') +
     '</div>'
   ).join('');
+  if (VERDICT?.qualitySignals) {
+    const qs = VERDICT.qualitySignals;
+    gatesHtml += '<div class="gate-row" style="border-color:rgba(56,189,248,0.35)"><b>Anti-Blind-Spot Quality Signals</b>' +
+      '<div style="color:var(--muted);font-size:11.5px;margin-top:3px">' +
+      'textIncludes: ' + Math.round((qs.textIncludesRatio || 0) * 100) + '% (' + (qs.textIncludesCount || 0) + ') · ' +
+      'non-happy: ' + Math.round((qs.nonHappyRatio || 0) * 100) + '% (' + (qs.nonHappyCount || 0) + ') · ' +
+      'm3-only: ' + Math.round((qs.m3DominanceRatio || 0) * 100) + '% (' + (qs.m3OnlyCount || 0) + ')' +
+      '</div>' +
+      (qs.warnings?.length ? '<ul style="color:#fde68a">' + qs.warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+      '</div>';
+  }
+  gatesWrap.innerHTML = gatesHtml;
 }
 
 // Tab 3: Blind Verifier, Unverified Scope & Notes

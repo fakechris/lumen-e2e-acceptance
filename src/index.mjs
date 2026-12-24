@@ -74,3 +74,11 @@ export {
 } from "./polish.mjs";
 
 export { renderReportHtml } from "./report-html.mjs";
+
+export {
+  LIVE_STAGES,
+  LiveProgressTracker,
+  isLiveEnabled,
+  renderLiveReportHtml,
+  startLiveServer,
+} from "./live.mjs";

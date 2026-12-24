@@ -73,6 +73,7 @@ export async function runProbes({
   mutations = null,
   baseUrl = null,
   noCache = false,
+  liveTracker = null,
   headless = true,
 }) {
   const byMut = collectExpectationsByMutation(spec);
@@ -80,20 +81,37 @@ export async function runProbes({
     ? mutations
     : [...byMut.keys()];
 
+  const totalScenarios = (spec.scenarios || []).length;
   const cache = noCache ? {} : loadProbeCache(outDir);
   const mutationResults = {};
 
   for (const mut of requestedMutations) {
     const targets = byMut.get(mut) || [];
     const targetIds = targets.map((t) => t.id);
+    if (targetIds.length === 0) {
+      mutationResults[mut] = {
+        mutation: mut,
+        status: "skipped",
+        reason: `No assertions declare falsifiableBy="${mut}".`,
+        targetedAssertions: [],
+        falsifiedAssertions: [],
+        survivedAssertions: [],
+        durationMs: 0,
+        scenariosExecuted: 0,
+        scenariosTotal: totalScenarios,
+      };
+      continue;
+    }
     const resolvedBaseUrl = baseUrl || spec.probeConfig?.m1?.baseUrl || null;
     const cacheKey = `${specHash}::${mut}::${mut === "m1" ? resolvedBaseUrl || "none" : "std"}`;
 
     if (!noCache && cache[cacheKey]) {
       mutationResults[mut] = { ...cache[cacheKey], cached: true };
+      if (liveTracker) liveTracker.recordProbeMutation(mut, mutationResults[mut]);
       continue;
     }
 
+    const tMutStart = Date.now();
     if (mut === "m1") {
       if (!resolvedBaseUrl) {
         mutationResults.m1 = {
@@ -103,6 +121,9 @@ export async function runProbes({
           targetedAssertions: targetIds,
           falsifiedAssertions: [],
           survivedAssertions: [],
+          durationMs: 0,
+          scenariosExecuted: 0,
+          scenariosTotal: totalScenarios,
         };
         continue;
       }
@@ -114,6 +135,7 @@ export async function runProbes({
         recordVideo: false,
         captureArtifacts: false,
         baseUrlOverride: resolvedBaseUrl,
+        stopAfterAssertionIds: targetIds,
         headless,
       });
       const falsified = [];
@@ -130,8 +152,12 @@ export async function runProbes({
         targetedAssertions: targetIds,
         falsifiedAssertions: falsified,
         survivedAssertions: survived,
+        durationMs: Date.now() - tMutStart,
+        scenariosExecuted: res.report.scenarios.length,
+        scenariosTotal: totalScenarios,
       };
       cache[cacheKey] = mutationResults.m1;
+      if (liveTracker) liveTracker.recordProbeMutation("m1", mutationResults.m1);
       continue;
     }
 
@@ -145,6 +171,7 @@ export async function runProbes({
         outDir,
         recordVideo: false,
         captureArtifacts: false,
+        stopAfterAssertionIds: targetIds,
         headless,
         contextSetup: async ({ context }) => {
           if (hasIntegrityTargets) {
@@ -183,8 +210,12 @@ export async function runProbes({
         targetedAssertions: targetIds,
         falsifiedAssertions: falsified,
         survivedAssertions: survived,
+        durationMs: Date.now() - tMutStart,
+        scenariosExecuted: res.report.scenarios.length,
+        scenariosTotal: totalScenarios,
       };
       cache[cacheKey] = mutationResults.m2;
+      if (liveTracker) liveTracker.recordProbeMutation("m2", mutationResults.m2);
       continue;
     }
 
@@ -197,6 +228,7 @@ export async function runProbes({
         outDir,
         recordVideo: false,
         captureArtifacts: false,
+        stopAfterAssertionIds: targetIds,
         headless,
         beforeExpectHook: async ({ page, exp, resolveLocator }) => {
           if (!targetIdSet.has(exp.id)) return;
@@ -261,8 +293,12 @@ export async function runProbes({
         targetedAssertions: targetIds,
         falsifiedAssertions: falsified,
         survivedAssertions: survived,
+        durationMs: Date.now() - tMutStart,
+        scenariosExecuted: res.report.scenarios.length,
+        scenariosTotal: totalScenarios,
       };
       cache[cacheKey] = mutationResults.m3;
+      if (liveTracker) liveTracker.recordProbeMutation("m3", mutationResults.m3);
       continue;
     }
 
@@ -277,6 +313,7 @@ export async function runProbes({
         outDir,
         recordVideo: false,
         captureArtifacts: false,
+        stopAfterAssertionIds: targetIds,
         seedMode: "empty",
         headless,
         contextSetup: async ({ context }) => {
@@ -307,8 +344,12 @@ export async function runProbes({
         targetedAssertions: targetIds,
         falsifiedAssertions: falsified,
         survivedAssertions: survived,
+        durationMs: Date.now() - tMutStart,
+        scenariosExecuted: res.report.scenarios.length,
+        scenariosTotal: totalScenarios,
       };
       cache[cacheKey] = mutationResults.m4;
+      if (liveTracker) liveTracker.recordProbeMutation("m4", mutationResults.m4);
     }
   }
 

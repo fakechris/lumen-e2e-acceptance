@@ -486,6 +486,46 @@ export function adjudicate({
   const coveredMust = coveredMustIds.length;
   const ratio = totalMust > 0 ? Math.round((coveredMust / totalMust) * 1000) / 1000 : 0;
 
+  // --- Anti-blind-spot quality signals (surfaced in verdict, blind verifier & live UI) ---
+  const domAsserts = assertions.filter((a) => a.kind === "dom");
+  const textIncludesCount = domAsserts.filter((a) => a.matcher === "textIncludes").length;
+  const textIncludesRatio = domAsserts.length > 0 ? Math.round((textIncludesCount / domAsserts.length) * 1000) / 1000 : 0;
+  const nonHappyCount = assertions.filter((a) => {
+    const dims = inferAssertionDimensions(a);
+    return dims.some((d) => d !== "happy" && d !== "integrity");
+  }).length;
+  const nonHappyRatio = assertions.length > 0 ? Math.round((nonHappyCount / assertions.length) * 1000) / 1000 : 0;
+  const provenList = assertions.filter((a) => a.falsifiability === "proven");
+  const m3OnlyCount = provenList.filter(
+    (a) => Array.isArray(a.falsifiedBy) && a.falsifiedBy.length === 1 && a.falsifiedBy[0] === "m3",
+  ).length;
+  const m3DominanceRatio = provenList.length > 0 ? Math.round((m3OnlyCount / provenList.length) * 1000) / 1000 : 0;
+  const signalWarnings = [];
+  if (domAsserts.length >= 6 && textIncludesRatio > 0.45) {
+    signalWarnings.push(
+      `High textIncludes ratio (${Math.round(textIncludesRatio * 100)}% of DOM assertions). Prefer stronger exact/value/ref/net/state checks where possible.`,
+    );
+  }
+  if (mustReqs.length >= 3 && assertions.length >= 6 && nonHappyRatio < 0.15) {
+    signalWarnings.push(
+      `Low non-happy assertion ratio (${Math.round(nonHappyRatio * 100)}%). Add negative, empty, boundary, error, concurrency, or persistence checks.`,
+    );
+  }
+  if (contract?.subject?.baseCommit && provenList.length >= 6 && m3DominanceRatio > 0.85) {
+    signalWarnings.push(
+      `m3 DOM mutation accounts for ${Math.round(m3DominanceRatio * 100)}% of proven assertions despite baseCommit=${contract.subject.baseCommit}. Consider verifying new behavior with m1 baseline probes.`,
+    );
+  }
+  const qualitySignals = {
+    textIncludesCount,
+    textIncludesRatio,
+    nonHappyCount,
+    nonHappyRatio,
+    m3OnlyCount,
+    m3DominanceRatio,
+    warnings: signalWarnings,
+  };
+
   return {
     version: 2,
     adjudicatedAt: new Date().toISOString(),
@@ -514,6 +554,7 @@ export function adjudicate({
       refuted: refutedAssertions.length,
       unproven: unprovenAssertions.length,
     },
+    qualitySignals,
     reviewerNeedsToSee: reviewerNeedsToSee.slice(0, 3),
     gates,
     matrix,

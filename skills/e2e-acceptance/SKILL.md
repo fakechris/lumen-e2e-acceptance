@@ -26,6 +26,19 @@ Do **not** fall back to legacy v1 `tools/e2e-acceptance` scripts found in other 
 5. **No self-certified assertions or DOM tampering.** Never use boolean assertions, `body`/`html` vacuous locators, or `page.evaluate` / `page.route` to fake UI states. Pass/fail is computed solely by the runner from live DOM, network, state, a11y, privacy, and console/error evidence.
 6. **Time never restricts coverage.** Include every `must` scenario and required dimension (no artificial 3–5 scenario cap). Use `polish` to fast-forward long async waits (`4x`) rather than dropping slow scenarios.
 7. **Never hide failures; re-run full contract after fixes.** Keep red segments and 3s failure clips intact as diagnostic proof. After fixing defects, re-run the entire spec under the **same** frozen `contract.hash` (`--prev-report` for history diff) until `0 failed` and `verdict === "PASS"`.
+8. **Black-box independence.** Derive `contract.json` and `scenario.spec.mjs` strictly from the user request, `git diff`, product UI (`recon`), and domain requirements — do **not** read or mirror existing repo unit/integration test files (`*_test.go`, `*.test.ts`, `*.spec.ts`, `test_*.py`) when inventing acceptance scenarios. Reusing the author's test cases reproduces the author's blind spots.
+
+## Optional Live Progress Dashboard (`--live`)
+
+Pass `--live` (or set `E2E_LIVE=1`) on any stage command to emit an auto-updating visual dashboard alongside your run (`live-report.html`, `live-state.json`, `live-history.jsonl`):
+
+```bash
+export E2E_LIVE=1
+# Open live-report.html directly (auto-refreshes while running), OR serve with zero-flicker HTTP polling:
+$E2E_ACCEPT progress --dir /tmp/accept-run --serve --port 0
+```
+
+It displays stage progress, overall percentage, scenario todo/filter (`All`/`Fail`/`Fixed`/`Todo`), `red→green` and `refuted→proven` recovery history, quality signals, latest screenshot, and a link to the final `report.html`.
 
 ## 6-Stage Acceptance Workflow
 
@@ -76,7 +89,7 @@ Execute the recording, prove assertions turn red under negative-control mutation
 ```bash
 $E2E_ACCEPT run    --spec /tmp/accept-run/scenario.spec.mjs --contract /tmp/accept-run/contract.json --out /tmp/accept-run
 $E2E_ACCEPT probe  --spec /tmp/accept-run/scenario.spec.mjs --contract /tmp/accept-run/contract.json --out /tmp/accept-run
-$E2E_ACCEPT polish --dir /tmp/accept-run --idle-speed 4 --zoom 1.35
+$E2E_ACCEPT polish --dir /tmp/accept-run --idle-speed 4 --zoom 1.35 --max-zooms 12 --crf 25
 ```
 
 If any assertion fails during `run` (`exit 1`) or survives mutation during `probe` (`refuted`), fix the app bug or tighten the vacuous assertion before claiming completion.
@@ -102,4 +115,4 @@ Report results concisely to the user with exact evidence:
 - **Verdict & Coverage**: `PASS | FAIL | INCONCLUSIVE` · `coveredMust / totalMust` · `proven / totalAssertions` · commit SHA
 - **Defects or Gate Gaps**: Any failed assertions, `refuted` vacuous checks, missing dimensions, or blind-verifier gaps with exact observed `actual` values
 - **Unverified Scope**: Structured `{ requirementId | nonGoalId, reason }` items
-- **Artifacts**: Links to `report.html`, `polished.mp4` (or `recording.mp4`), and `verdict.json`
+- **Artifacts**: Links to `report.html`, `polished.mp4` (or `recording.mp4`), `verdict.json`, and `live-report.html` (if `--live` / `E2E_LIVE=1` was enabled)

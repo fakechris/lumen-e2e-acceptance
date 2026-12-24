@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  LiveProgressTracker,
   adjudicate,
   appendVerifierGapsToContract,
   buildBlindEvidenceBundle,
@@ -14,12 +15,15 @@ import {
   computeContractHash,
   createContract,
   executeSpec,
+  isLiveEnabled,
   mapVideoMsToEditedMs,
   renderFastForwardBadgePng,
   runProbes,
+  startLiveServer,
   validateContract,
   validateSpec,
 } from "../src/index.mjs";
+import { existsSync as fsExists, readFileSync } from "node:fs";
 import { runAntiSlackingMetaChecks, runSmoke } from "../src/smoke.mjs";
 
 test("Contract v2 freezes hash, infers policy dimensions, and detects silent tampering", () => {
@@ -296,6 +300,142 @@ test("Standalone skill launcher delegates to PATH e2e-accept when copied without
     });
     assert.equal(res.status, 0, res.stderr || res.stdout);
     assert.equal(res.stdout.trim(), "STUB_OK:doctor,--json");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.1 contract unions manual dimensions with auto-inferred policy unless waived", () => {
+  const c = createContract({
+    id: "acc-union",
+    requirements: [
+      {
+        id: "R1",
+        text: "保存后刷新页面保留数据，并拒绝非法输入与空列表",
+        priority: "must",
+        dimensions: ["happy"],
+      },
+      {
+        id: "R2",
+        text: "Reject invalid input with clear error message and persist after reload",
+        priority: "must",
+        dimensions: ["happy"],
+        dimensionWaivers: { persistence: "Stateless preview dialog" },
+      },
+    ],
+  });
+  assert.ok(c.requirements[0].dimensions.includes("happy"));
+  assert.ok(c.requirements[0].dimensions.includes("persistence"));
+  assert.ok(c.requirements[0].dimensions.includes("negative"));
+  assert.ok(c.requirements[0].dimensions.includes("empty"));
+  assert.ok(c.requirements[1].dimensions.includes("negative"));
+  assert.equal(c.requirements[1].dimensions.includes("persistence"), false);
+  assert.equal(c.requirements[1].dimensionWaivers.persistence, "Stateless preview dialog");
+});
+
+test("v2.1 gates emit anti-blind-spot qualitySignals warnings", () => {
+  const contract = createContract({
+    id: "acc-signals",
+    autoPolicy: false,
+    subject: { repo: "app", commit: "abc12345", baseCommit: "def67890", changedFiles: ["ui.tsx"] },
+    requirements: [
+      { id: "R1", text: "One", priority: "must", dimensions: ["happy"] },
+      { id: "R2", text: "Two", priority: "must", dimensions: ["happy"] },
+      { id: "R3", text: "Three", priority: "must", dimensions: ["happy"] },
+    ],
+  });
+  const assertions = Array.from({ length: 6 }, (_, i) => ({
+    id: `A${i + 1}`,
+    scenarioId: "S1",
+    covers: [`R${(i % 3) + 1}`],
+    dimension: "happy",
+    kind: "dom",
+    matcher: "textIncludes",
+    fact: `check ${i + 1}`,
+    passed: true,
+    actual: "ok",
+    screenshot: `shots/A${i + 1}.png`,
+    falsifiability: "proven",
+    falsifiedBy: ["m3"],
+  }));
+  const verdict = adjudicate({
+    contract,
+    report: { contractHash: contract.hash, assertions },
+    probes: { summary: { proven: 6, refuted: 0, declared: 0 } },
+    verifier: { status: "completed", gaps: [], suspicious: [] },
+  });
+  assert.equal(verdict.qualitySignals.textIncludesRatio, 1);
+  assert.equal(verdict.qualitySignals.nonHappyRatio, 0);
+  assert.equal(verdict.qualitySignals.m3DominanceRatio, 1);
+  assert.equal(verdict.qualitySignals.warnings.length, 3);
+});
+
+test("v2.1 buildPolishPlan throttles zooms to maxZooms and prioritizes failures", () => {
+  const assertions = Array.from({ length: 18 }, (_, i) => ({
+    id: `A${i + 1}`,
+    videoAtMs: (i + 1) * 4000,
+    passed: i !== 15,
+    dimension: i === 12 ? "negative" : "happy",
+    rect: { x: 100, y: 100, width: 120, height: 40 },
+  }));
+  const plan = buildPolishPlan({
+    report: { videoOffsetMs: 0, durationMs: 80000, assertions },
+    timelineEvents: { recording: { dimensions: { width: 1280, height: 720 }, durationMs: 80000, videoOffsetMs: 0 }, events: [], redactionSpans: [] },
+    videoInfo: { width: 1280, height: 720, durationMs: 80000 },
+    maxZooms: 5,
+    minZoomGapMs: 1000,
+  });
+  const zoomSegs = plan.segments.filter((s) => s.kind === "zoom");
+  assert.equal(zoomSegs.length, 5);
+  assert.ok(zoomSegs.some((z) => 64000 >= z.startMs && 64000 <= z.endMs)); // A16 failed prioritized
+  assert.ok(zoomSegs.some((z) => 52000 >= z.startMs && 52000 <= z.endMs)); // A13 negative prioritized
+});
+
+test("v2.1 LiveProgressTracker records red->green & refuted->proven and stops refresh on verdict", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-live-unit-"));
+  try {
+    assert.equal(isLiveEnabled({}), false);
+    assert.equal(isLiveEnabled({ live: true }), true);
+    const live = new LiveProgressTracker(dir, { enabled: true, title: "Live Demo" });
+    live.seedScenarios([{ id: "S1", title: "Checkout", covers: ["R1"], steps: [{ expect: [{ id: "A1" }] }] }]);
+    live.stageStart("run", "Round 1");
+    live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Total matches", passed: false, actual: "$0" });
+    live.scenarioEnd("S1", "fail", 0, 1);
+
+    let html = readFileSync(live.htmlPath, "utf8");
+    assert.ok(html.includes('data-live-refresh="1"'));
+
+    // Round 2 fixes A1 (red -> green)
+    live.stageStart("run", "Round 2");
+    live.recordAssertion({ id: "A1", scenarioId: "S1", covers: ["R1"], fact: "Total matches", passed: true, actual: "$42" });
+    live.scenarioEnd("S1", "pass", 1, 0);
+
+    // Probe: refuted -> proven
+    live.recordProbeMutation("m3", { falsifiedAssertions: [], survivedAssertions: ["A1"] });
+    live.recordProbeMutation("m3", { falsifiedAssertions: ["A1"], survivedAssertions: [] });
+
+    const state = JSON.parse(readFileSync(live.statePath, "utf8"));
+    assert.equal(state.assertions.A1.fixed, true);
+    assert.ok(state.transitions.some((t) => t.change === "red_to_green"));
+    assert.ok(state.transitions.some((t) => t.change === "refuted_to_proven"));
+    assert.equal(state.todo[0].status, "fixed");
+
+    // Server serves live-state.json cleanly
+    const srv = await startLiveServer({ dir, port: 0 });
+    try {
+      const resp = await fetch(srv.url.replace("live-report.html", "live-state.json"));
+      assert.equal(resp.status, 200);
+      const served = await resp.json();
+      assert.equal(served.title, "Live Demo");
+    } finally {
+      srv.server.close();
+    }
+
+    // Final verdict removes auto-refresh meta tag
+    live.setFinalVerdict({ verdict: "PASS", coverage: { coveredMust: 1, totalMust: 1 }, qualitySignals: { warnings: [] } });
+    html = readFileSync(live.htmlPath, "utf8");
+    assert.equal(html.includes('data-live-refresh="1"'), false);
+    assert.equal(fsExists(live.historyPath), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
