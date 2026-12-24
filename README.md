@@ -238,6 +238,14 @@ npm test
 
 Runs the full `node --test` suite covering contract hash immutability, static anti-slacking rejection, blind-verifier bundle isolation, pure-Node RGBA PNG badge encoding, piecewise timeline remapping, `m3` vacuous typo-locator refutation, and the full headless Chromium + FFmpeg E2E smoke loop.
 
+## Releasing
+
+Publishing to npm is automated via **OIDC Trusted Publishing** (`.github/workflows/publish.yml`) with Sigstore provenance — no `NPM_TOKEN` or manual `npm publish` is needed:
+
+1. Bump `version` in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.cursor-plugin/plugin.json`, then merge to `main`.
+2. Publish a GitHub Release (`gh release create vX.Y.Z --generate-notes`) to publish `@lumenopen/e2e-acceptance` automatically.
+3. If `CLAWHUB_TOKEN` is configured in repository secrets, the same workflow also publishes `./skills/e2e-acceptance` to ClawHub.
+
 ---
 
 ## License
