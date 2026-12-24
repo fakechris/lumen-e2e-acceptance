@@ -219,6 +219,14 @@ npm test
 
 包含契约篡改校验、防偷懒静态拦截元测试、盲审包脱敏隔离测试、纯 Node PNG 徽标编码与分段线性时间轴重映射单测、`m3` 揪出拼写错误 `hidden` 空断言集成测试，以及完整无头 Chromium + FFmpeg 精修端到端冒烟测试。
 
+## 发版流程
+
+npm 发包已接入 **OIDC Trusted Publishing**（`.github/workflows/publish.yml`），自动签发 Sigstore Provenance，无需本机 `npm publish` 或配置 `NPM_TOKEN`：
+
+1. 同步递增 `package.json`、`plugin.json`、`.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、`.codex-plugin/plugin.json` 与 `.cursor-plugin/plugin.json` 中的 `version` 并合入 `main`。
+2. 创建 GitHub Release（`gh release create vX.Y.Z --generate-notes`），Actions 自动发布 `@lumenopen/e2e-acceptance`。
+3. 如已在仓库 Secrets 配置 `CLAWHUB_TOKEN`，同一工作流会同步发布 `./skills/e2e-acceptance` 到 ClawHub。
+
 ---
 
 ## 开源协议
