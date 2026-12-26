@@ -33,6 +33,7 @@ import {
 import http from "node:http";
 import { homedir } from "node:os";
 import { basename, extname, join, normalize, resolve } from "node:path";
+import { createTempZipArchive, revealFolderInOs } from "./archive.mjs";
 import {
   LUMEN_NO_FLASH_SCRIPT,
   LUMEN_THEME_TOGGLE_BUTTON,
@@ -60,6 +61,17 @@ export function getRegistryRoot() {
 
 export function getRunsDir() {
   return join(getRegistryRoot(), "runs");
+}
+
+export function getArtifactsRoot() {
+  return resolve(process.env.E2E_ACCEPT_ARTIFACTS_DIR || join(getRegistryRoot(), "artifacts"));
+}
+
+export function createDefaultOutDir(repo = "app") {
+  const safeRepo = String(repo || "app").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+  const short = createHash("sha256").update(`${safeRepo}-${stamp}-${process.pid}-${Math.random()}`).digest("hex").slice(0, 6);
+  return join(getArtifactsRoot(), safeRepo, `${stamp}-${short}`);
 }
 
 export function getServerInfoPath() {
@@ -819,6 +831,12 @@ ${LUMEN_TOKENS_CSS}
   .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   .meta a { color: var(--accent-2); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 4px 10px; border-radius: var(--radius-input); font-family: var(--font-sans); font-weight: 500; transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease); }
   .meta a:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .art-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 12px; font-size: 12px; }
+  .art-path { font: 500 11.5px var(--font-mono); color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 720px; }
+  .art-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .art-btn { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-2); color: var(--text-soft); border: 1px solid var(--border); border-radius: var(--radius-input); padding: 4px 10px; font: 500 11.5px var(--font-sans); text-decoration: none; cursor: pointer; transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+  .art-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text); }
+  .art-btn.primary { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
   .container { max-width: 1280px; margin: 0 auto; padding: 20px 24px 36px; display: flex; flex-direction: column; gap: 16px; }
   .stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
   .stage { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; font-size: 12px; transition: border-color var(--dur) var(--ease); }
@@ -923,6 +941,14 @@ ${LUMEN_TOKENS_CSS}
 <div class="container">
   <div class="stages" id="stagesBar"></div>
   <div class="stage-hist" id="stageHistoryBar"></div>
+  <div class="art-bar" id="artifactBar">
+    <span class="art-path" id="artPathText" title="Artifact directory">${escapeHtml(state.outDir || "")}</span>
+    <span class="art-actions">
+      <button type="button" class="art-btn" id="copyPathBtn">Copy path</button>
+      <button type="button" class="art-btn" id="revealBtn" style="display:none">Reveal folder</button>
+      <a class="art-btn primary" id="exportZipBtn" href="export.zip" download style="display:none">Export .zip</a>
+    </span>
+  </div>
   <div class="progress-card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <span id="currentItem" style="font-size:13px;color:var(--text-soft);font-weight:500"></span>
@@ -1097,6 +1123,43 @@ document.querySelectorAll('.fbtn').forEach(btn => {
 });
 
 const switcher = document.getElementById('runSwitcher');
+const copyPathBtn = document.getElementById('copyPathBtn');
+const revealBtn = document.getElementById('revealBtn');
+const exportZipBtn = document.getElementById('exportZipBtn');
+const artPathText = document.getElementById('artPathText');
+
+if (copyPathBtn) {
+  copyPathBtn.onclick = async () => {
+    const p = STATE.outDir || '';
+    if (!p) return;
+    try {
+      await navigator.clipboard.writeText(p);
+      copyPathBtn.textContent = 'Copied';
+    } catch {
+      copyPathBtn.textContent = p.slice(-18);
+    }
+    setTimeout(() => { copyPathBtn.textContent = 'Copy path'; }, 1600);
+  };
+}
+if (location.protocol.startsWith('http')) {
+  if (revealBtn) {
+    revealBtn.style.display = 'inline-flex';
+    revealBtn.onclick = async () => {
+      try {
+        const res = await fetch('reveal', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        revealBtn.textContent = data.ok ? 'Opened' : 'Copy path used';
+        if (!data.ok && STATE.outDir) { try { await navigator.clipboard.writeText(STATE.outDir); } catch {} }
+      } catch {
+        revealBtn.textContent = 'Unavailable';
+      }
+      setTimeout(() => { revealBtn.textContent = 'Reveal folder'; }, 1600);
+    };
+  }
+  if (exportZipBtn) {
+    exportZipBtn.style.display = 'inline-flex';
+  }
+}
 if (IS_HUB_ROUTE) {
   document.getElementById('hubNav').style.display = 'inline-flex';
   switcher.onchange = () => {
@@ -1113,6 +1176,7 @@ function render(st) {
   badge.innerHTML = (running ? '<span class="pulse"></span>' : '') + esc(st.overallStatus);
   document.getElementById('pageTitle').textContent = st.title || 'E2E Acceptance';
   document.getElementById('roundLabel').textContent = (st.repo ? st.repo + ' · ' : '') + 'Round ' + (st.round || 0);
+  if (artPathText && st.outDir) { artPathText.textContent = st.outDir; artPathText.title = st.outDir; }
 
   const metaParts = ['Updated ' + fmtTime(st.updatedAt)];
   if (st.contractHash) metaParts.push('contract ' + st.contractHash.slice(0, 14) + '…');
@@ -1351,6 +1415,10 @@ ${LUMEN_TOKENS_CSS}
   .bar-fail { background: var(--danger); }
   .muted { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .mono { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-actions { display: flex; gap: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
+  .c-btn { font: 500 11px var(--font-sans); background: var(--surface-2); color: var(--text-soft); border: 1px solid var(--border); border-radius: 8px; padding: 3px 9px; text-decoration: none; cursor: pointer; transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+  .c-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text); }
+  .c-btn.primary { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
   .empty { background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--radius-card); padding: 40px 24px; text-align: center; color: var(--muted); }
 </style>
 </head>
@@ -1441,10 +1509,31 @@ function render() {
         '<span>' + esc(stageText) + ' · R' + (r.round || 0) + '</span>' +
         '<span>' + (r.passed || 0) + ' pass · ' + (r.fixed || 0) + ' fixed · ' + (r.failed || 0) + ' fail / ' + (r.total || 0) + '</span>' +
       '</div>' +
-      '<div class="row mono"><span>' + esc(r.outDir) + '</span><span>' + esc(relAge(r.ageMs)) + '</span></div>' +
+      '<div class="row mono"><span title="' + esc(r.outDir) + '">' + esc(r.outDir) + '</span><span>' + esc(relAge(r.ageMs)) + '</span></div>' +
+      '<div class="card-actions">' +
+        '<button type="button" class="c-btn" onclick="event.preventDefault();event.stopPropagation();window.__copyRunById__(this, \\'' + esc(r.runId) + '\\')">Copy path</button>' +
+        '<button type="button" class="c-btn" onclick="event.preventDefault();event.stopPropagation();window.__revealRun__(this, \\'' + esc(r.runId) + '\\')">Reveal</button>' +
+        '<a class="c-btn primary" href="/runs/' + esc(r.runId) + '/export.zip" download onclick="event.stopPropagation()">Export .zip</a>' +
+      '</div>' +
     '</a>';
   }).join('');
 }
+
+window.__copyRunById__ = async (btn, id) => {
+  const run = RUNS.find(r => r.runId === id);
+  const p = run ? run.outDir : '';
+  if (!p) { btn.textContent = 'Missing'; return; }
+  try { await navigator.clipboard.writeText(p); btn.textContent = 'Copied'; } catch { btn.textContent = 'Failed'; }
+  setTimeout(() => { btn.textContent = 'Copy path'; }, 1500);
+};
+window.__revealRun__ = async (btn, id) => {
+  try {
+    const res = await fetch('/runs/' + id + '/reveal', { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    btn.textContent = d.ok ? 'Opened' : 'Unavailable';
+  } catch { btn.textContent = 'Unavailable'; }
+  setTimeout(() => { btn.textContent = 'Reveal'; }, 1500);
+};
 
 render();
 setInterval(async () => {
@@ -1473,6 +1562,51 @@ const MIME_MAP = {
   ".webm": "video/webm",
   ".gif": "image/gif",
 };
+
+function isLoopbackAddr(addr) {
+  const s = String(addr || "");
+  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
+}
+
+function handleExportZip(req, res, rootDir, label = "acceptance") {
+  const q = (req.url || "").split("?")[1] || "";
+  const full = /(?:^|&)full=1(?:&|$)/.test(q);
+  try {
+    const zipInfo = createTempZipArchive(rootDir, {
+      includeSegments: full,
+      includeRawVideo: full,
+    });
+    const safeName = `${String(label).replace(/[^a-zA-Z0-9._-]+/g, "-") || "acceptance"}.zip`;
+    res.writeHead(200, {
+      "content-type": "application/zip",
+      "content-length": zipInfo.archiveBytes,
+      "content-disposition": `attachment; filename="${safeName}"`,
+      "cache-control": "no-store",
+    });
+    const stream = createReadStream(zipInfo.outputPath);
+    stream.once("close", () => zipInfo.cleanup());
+    stream.once("error", () => {
+      zipInfo.cleanup();
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    stream.pipe(res);
+  } catch (err) {
+    res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+  }
+}
+
+function handleReveal(req, res, rootDir) {
+  if (req.method !== "POST" || !isLoopbackAddr(req.socket?.remoteAddress)) {
+    res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: false, reason: "loopback_post_only" }));
+    return;
+  }
+  const out = revealFolderInOs(rootDir);
+  res.writeHead(out.ok ? 200 : 500, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(out));
+}
 
 function serveFileFromRoot(req, res, rootDir, relPath) {
   const root = resolve(rootDir);
@@ -1580,6 +1714,14 @@ export function startLiveServer({
           return;
         }
         const sub = m[2] || "live-report.html";
+        if (sub === "export.zip") {
+          handleExportZip(req, res, entry.outDir, `${entry.repo || "run"}-${entry.runId}`);
+          return;
+        }
+        if (sub === "reveal") {
+          handleReveal(req, res, entry.outDir);
+          return;
+        }
         serveFileFromRoot(req, res, entry.outDir, sub);
         return;
       }
@@ -1589,6 +1731,14 @@ export function startLiveServer({
     }
 
     const rel = rawPath === "/" ? "live-report.html" : rawPath.replace(/^\/+/, "");
+    if (rel === "export.zip") {
+      handleExportZip(req, res, fixedRoot, basename(fixedRoot));
+      return;
+    }
+    if (rel === "reveal") {
+      handleReveal(req, res, fixedRoot);
+      return;
+    }
     serveFileFromRoot(req, res, fixedRoot, rel);
   });
 

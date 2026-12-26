@@ -209,6 +209,7 @@ e2e-accept verifier --dir /tmp/acc --mode bundle   # 或配好 E2E_VERIFIER_API_
 e2e-accept judge    --dir /tmp/acc                 # 退出码: 0=PASS, 1=FAIL, 2=INCONCLUSIVE
 e2e-accept progress --serve                        # 多 Agent 实时总览 Hub（无需指定 --dir）
 e2e-accept progress --list                         # 终端查看所有运行中/近期 run
+e2e-accept save     --dir <outDir> --zip           # 一键归档/导出证据包（兼容抢救旧 /tmp 目录）
 
 # 4. 或一条命令串跑完整流水线
 e2e-accept verify-all --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contract.json --out /tmp/acc --polish

@@ -19,6 +19,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { saveRunArtifacts } from "./archive.mjs";
 import { runDoctor } from "./browser.mjs";
 import {
   appendVerifierGapsToContract,
@@ -30,6 +31,8 @@ import { adjudicate } from "./gates.mjs";
 import {
   DEFAULT_STALE_MS,
   LiveProgressTracker,
+  createDefaultOutDir,
+  getArtifactsRoot,
   isLiveEnabled,
   listRegisteredRuns,
   startLiveServer,
@@ -112,7 +115,8 @@ export async function runCli(argv) {
   }
 
   if (cmd === "contract") {
-    const outDir = resolve(String(flags.out || "."));
+    const cwdForRepo = flags.cwd ? resolve(String(flags.cwd)) : process.cwd();
+    const outDir = resolve(String(flags.out || createDefaultOutDir(basename(cwdForRepo))));
     mkdirSync(outDir, { recursive: true });
     let requirements = null;
     if (flags["requirements-json"]) {
@@ -276,7 +280,7 @@ export async function runCli(argv) {
       console.error("Usage: e2e-accept run --spec <scenario.spec.mjs> --contract <contract.json> --out <dir> [--polish] [--max-zooms N] [--crf N] [--live] [--allow-partial]");
       process.exit(2);
     }
-    const outDir = resolve(String(flags.out || mkdtempSync(join(tmpdir(), "e2e-accept-"))));
+    const outDir = resolve(String(flags.out || createDefaultOutDir(basename(dirname(resolve(String(contractPath)))))));
     mkdirSync(outDir, { recursive: true });
 
     const contractRes = loadContract(String(contractPath));
@@ -787,7 +791,7 @@ export async function runCli(argv) {
       console.error("Usage: e2e-accept verify-all --spec <scenario.spec.mjs> --contract <contract.json> --out <dir> [--polish] [--max-zooms N] [--crf N] [--live] [--verifier api|bundle|none]");
       process.exit(2);
     }
-    const outDir = resolve(String(flags.out || mkdtempSync(join(tmpdir(), "e2e-accept-"))));
+    const outDir = resolve(String(flags.out || createDefaultOutDir(basename(dirname(resolve(String(contractPath)))))));
     mkdirSync(outDir, { recursive: true });
 
     const contractRes = loadContract(String(contractPath));
@@ -908,6 +912,25 @@ export async function runCli(argv) {
     process.exit(verdict.exitCode);
   }
 
+  if (cmd === "save") {
+    const srcDir = resolve(String(flags.dir || flags.from || positionals[0] || ""));
+    if (!srcDir || !flags.dir && !flags.from && !positionals[0]) {
+      console.error("Usage: e2e-accept save --dir <runOutDir> [--to <destPath>] [--zip] [--include-segments] [--include-raw]");
+      process.exit(2);
+    }
+    const savedRoot = join(getArtifactsRoot(), flags.zip ? "exports" : "saved");
+    const res = saveRunArtifacts({
+      dir: srcDir,
+      to: flags.to ? String(flags.to) : null,
+      zip: Boolean(flags.zip),
+      includeSegments: Boolean(flags["include-segments"]),
+      includeRawVideo: Boolean(flags["include-raw"]),
+      defaultRoot: savedRoot,
+    });
+    printJson(res);
+    process.exit(0);
+  }
+
   if (cmd === "smoke") {
     const outDir = resolve(String(flags.out || mkdtempSync(join(tmpdir(), "e2e-accept-smoke-"))));
     const result = await runSmoke({
@@ -933,10 +956,12 @@ export async function runCli(argv) {
   e2e-accept judge      --dir <dir> [--verifier <verifier.json|api|none>] [--prev-report <old.json>]
   e2e-accept report     --dir <dir> [--video <file>]
   e2e-accept progress   [--serve] [--port 0] [--list] [--dir <dir>] [--stale-min 60]
+  e2e-accept save       --dir <dir> [--to <path>] [--zip] [--include-segments] [--include-raw]
   e2e-accept verify-all --spec <spec.mjs> --contract <contract.json> --out <dir> [--polish]
   e2e-accept smoke      [--out <dir>]
 
 Options:
+  E2E_ACCEPT_ARTIFACTS_DIR  Default durable artifacts root (default: ~/.e2e-acceptance/artifacts)
   --only <A1,A2>          Re-probe only the listed assertion IDs and merge into existing probes.json
   --record-mode <mode>    segmented (default, page.screencast + 10s MP4 chunks) | legacy (context.recordVideo)
   --segment-sec <N>       Segment length in seconds for segmented recording (default: 10)
