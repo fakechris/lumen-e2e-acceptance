@@ -74,7 +74,7 @@ export {
   renderFastForwardBadgePng,
 } from "./polish.mjs";
 
-export { renderReportHtml } from "./report-html.mjs";
+export { renderReportHtml, resolveExistingVideo } from "./report-html.mjs";
 
 export {
   DEFAULT_PRUNE_MS,

@@ -23,6 +23,47 @@ import {
   LUMEN_TOKENS_CSS,
 } from "./lumen-theme.mjs";
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * Guard against dangling video references (e.g. if `polished.mp4` was deleted during cleanup).
+ * Checks explicitVideo / report.videoFile -> report.rawVideoFile -> recording.mp4 -> recording.webm
+ * -> first existing segment in segments/main/manifest.json.
+ */
+export function resolveExistingVideo(outDir, report = null, explicitVideo = null) {
+  const preferred = explicitVideo || report?.videoFile || null;
+  const candidates = [];
+  if (explicitVideo) candidates.push(explicitVideo);
+  if (report?.videoFile) candidates.push(report.videoFile);
+  if (report?.rawVideoFile) candidates.push(report.rawVideoFile);
+  candidates.push("recording.mp4", "recording.webm");
+  if (outDir) {
+    const manifestPath = join(outDir, "segments", "main", "manifest.json");
+    if (existsSync(manifestPath)) {
+      try {
+        const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+        if (m?.segments?.[0]?.file) candidates.push(m.segments[0].file);
+      } catch { /* ignore */ }
+    }
+  }
+  const unique = [...new Set(candidates.filter(Boolean))];
+  for (const rel of unique) {
+    if (outDir && existsSync(join(outDir, rel))) {
+      return {
+        videoFile: rel,
+        missing: false,
+        warning: preferred && rel !== preferred ? `Video "${preferred}" not found; fell back to "${rel}".` : null,
+      };
+    }
+  }
+  return {
+    videoFile: preferred || "recording.mp4",
+    missing: true,
+    warning: preferred ? `Video "${preferred}" not found and no fallback recording exists in ${outDir}.` : null,
+  };
+}
+
 function escapeHtml(s) {
   return String(s ?? "").replace(
     /[&<>"']/g,
@@ -438,6 +479,16 @@ const layoutTicks = () => {
   });
 };
 layoutTicks();
+vid.onerror = () => {
+  const wrap = vid.parentElement;
+  if (wrap && !wrap.querySelector('.vid-missing')) {
+    const note = document.createElement('div');
+    note.className = 'vid-missing';
+    note.style.cssText = 'position:absolute;inset:auto 16px 16px 16px;padding:8px 12px;border-radius:8px;background:rgba(15,18,22,0.86);color:#f3f4f6;font:12px var(--font-mono);border:1px solid rgba(255,255,255,0.16);';
+    note.textContent = 'Video unavailable: ' + (vid.getAttribute('src') || DATA.mainVideo);
+    wrap.appendChild(note);
+  }
+};
 vid.onloadedmetadata = layoutTicks;
 if (assertions.length > 0) selectAssertion(0, { seek: false, pause: false });
 

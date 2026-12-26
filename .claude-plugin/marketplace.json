@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Self-contained, anti-slacking E2E BDD acceptance harness, falsifiability probe engine, native FFmpeg video post-processor, and interactive dual-layer HTML report generator.",
-    "version": "2.4.0"
+    "version": "2.4.1"
   },
   "plugins": [
     {
