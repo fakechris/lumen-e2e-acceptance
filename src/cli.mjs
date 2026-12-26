@@ -37,7 +37,7 @@ import {
 import { polishRecordingAsync } from "./polish.mjs";
 import { applyProbesToReport, runProbes } from "./probe.mjs";
 import { executeSpec, runRecon } from "./recorder.mjs";
-import { renderReportHtml } from "./report-html.mjs";
+import { renderReportHtml, resolveExistingVideo } from "./report-html.mjs";
 import { runSmoke } from "./smoke.mjs";
 import { generatePlanTemplate, loadSpec } from "./spec-loader.mjs";
 import {
@@ -405,11 +405,19 @@ export async function runCli(argv) {
     const mutations = flags.mutations
       ? String(flags.mutations).split(",").map((s) => s.trim()).filter(Boolean)
       : null;
+    const onlyAssertionIds = flags.only
+      ? String(flags.only).split(",").map((s) => s.trim()).filter(Boolean)
+      : null;
 
     const live = makeLive(outDir, flags, specRes.spec.title);
     if (live.enabled) {
       if (contract) live.setContract(contract);
-      live.stageStart("probe", `Running mutation probes (${(mutations || ["auto"]).join(",")})`);
+      live.stageStart(
+        "probe",
+        onlyAssertionIds
+          ? `Targeted probe (--only ${onlyAssertionIds.join(",")})`
+          : `Running mutation probes (${(mutations || ["auto"]).join(",")})`,
+      );
     }
 
     const { probes, probesPath } = await runProbes({
@@ -418,6 +426,7 @@ export async function runCli(argv) {
       contract,
       outDir,
       mutations,
+      onlyAssertionIds,
       baseUrl: flags["base-url"] ? String(flags["base-url"]) : null,
       noCache: Boolean(flags["no-cache"]),
       liveTracker: live.enabled ? live : null,
@@ -658,12 +667,13 @@ export async function runCli(argv) {
 
     const verdictPath = join(outDir, "verdict.json");
     const htmlPath = join(outDir, "report.html");
+    const resolvedVid = resolveExistingVideo(outDir, report, flags.video ? String(flags.video) : null);
     writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
     writeFileSync(verdictPath, `${JSON.stringify(verdict, null, 2)}\n`);
-    writeFileSync(htmlPath, renderReportHtml({ report, verdict, contract }));
+    writeFileSync(htmlPath, renderReportHtml({ report, verdict, contract, videoFilename: resolvedVid.videoFile }));
 
     if (live.enabled) {
-      if (report.videoFile) live.setVideo(report.videoFile);
+      if (!resolvedVid.missing) live.setVideo(resolvedVid.videoFile);
       live.setFinalVerdict(verdict, { hasFinalReport: true });
     }
 
@@ -674,6 +684,7 @@ export async function runCli(argv) {
       counts: verdict.counts,
       qualitySignals: verdict.qualitySignals,
       reviewerNeedsToSee: verdict.reviewerNeedsToSee,
+      ...(resolvedVid.warning ? { videoWarning: resolvedVid.warning } : {}),
       verdictPath,
       htmlPath,
       ...liveMeta(live),
@@ -693,10 +704,16 @@ export async function runCli(argv) {
     const contractPath = join(dirname(reportPath), "contract.json");
     const verdict = existsSync(verdictPath) ? JSON.parse(readFileSync(verdictPath, "utf8")) : null;
     const contract = existsSync(contractPath) ? JSON.parse(readFileSync(contractPath, "utf8")) : null;
-    const videoFilename = flags.video ? String(flags.video) : null;
-    const htmlOut = flags.out ? resolve(String(flags.out)) : join(dirname(reportPath), "report.html");
-    writeFileSync(htmlOut, renderReportHtml({ report, verdict, contract, videoFilename }));
-    printJson({ htmlPath: htmlOut, verdict: verdict?.verdict || "UNADJUDICATED" });
+    const reportDir = dirname(reportPath);
+    const resolvedVid = resolveExistingVideo(reportDir, report, flags.video ? String(flags.video) : null);
+    const htmlOut = flags.out ? resolve(String(flags.out)) : join(reportDir, "report.html");
+    writeFileSync(htmlOut, renderReportHtml({ report, verdict, contract, videoFilename: resolvedVid.videoFile }));
+    printJson({
+      htmlPath: htmlOut,
+      videoFile: resolvedVid.videoFile,
+      ...(resolvedVid.warning ? { videoWarning: resolvedVid.warning } : {}),
+      verdict: verdict?.verdict || "UNADJUDICATED",
+    });
     process.exit(0);
   }
 
@@ -910,7 +927,7 @@ export async function runCli(argv) {
   e2e-accept plan       --contract <dir>/contract.json [--recon <dir>/recon.json] --out <dir>
   e2e-accept recon      --url <http://127.0.0.1:PORT> --out <dir>
   e2e-accept run        --spec <dir>/scenario.spec.mjs --contract <dir>/contract.json --out <dir> [--polish]
-  e2e-accept probe      --spec <dir>/scenario.spec.mjs --out <dir> [--base-url <url>]
+  e2e-accept probe      --spec <dir>/scenario.spec.mjs --out <dir> [--mutations m1,m2] [--only A1,A2] [--base-url <url>]
   e2e-accept verifier   --dir <dir> [--mode bundle|api|validate]
   e2e-accept polish     --dir <dir> [--idle-speed 4] [--zoom 1.35] [--max-zooms 12] [--crf 25] [--format mp4|webm|gif]
   e2e-accept judge      --dir <dir> [--verifier <verifier.json|api|none>] [--prev-report <old.json>]
@@ -920,6 +937,7 @@ export async function runCli(argv) {
   e2e-accept smoke      [--out <dir>]
 
 Options:
+  --only <A1,A2>          Re-probe only the listed assertion IDs and merge into existing probes.json
   --record-mode <mode>    segmented (default, page.screencast + 10s MP4 chunks) | legacy (context.recordVideo)
   --segment-sec <N>       Segment length in seconds for segmented recording (default: 10)
   --record-fps <N>        Capture FPS for segmented recording (default: 12)

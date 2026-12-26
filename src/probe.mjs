@@ -71,15 +71,26 @@ export async function runProbes({
   contract = null,
   outDir,
   mutations = null,
+  onlyAssertionIds = null,
   baseUrl = null,
   noCache = false,
   liveTracker = null,
   headless = true,
 }) {
+  const onlySet = Array.isArray(onlyAssertionIds) && onlyAssertionIds.length > 0
+    ? new Set(onlyAssertionIds.map((s) => String(s).trim()).filter(Boolean))
+    : null;
   const byMut = collectExpectationsByMutation(spec);
   const requestedMutations = mutations?.length
     ? mutations
-    : [...byMut.keys()];
+    : [...byMut.keys()].filter((m) => !onlySet || (byMut.get(m) || []).some((t) => onlySet.has(t.id)));
+
+  const probesPath = join(outDir, "probes.json");
+  const existingProbes = onlySet && existsSync(probesPath)
+    ? (() => {
+        try { return JSON.parse(readFileSync(probesPath, "utf8")); } catch { return null; }
+      })()
+    : null;
 
   const totalScenarios = (spec.scenarios || []).length;
   const totalMutations = Math.max(1, requestedMutations.length);
@@ -88,7 +99,8 @@ export async function runProbes({
 
   for (let mIdx = 0; mIdx < requestedMutations.length; mIdx++) {
     const mut = requestedMutations[mIdx];
-    const targets = byMut.get(mut) || [];
+    const allMutTargets = byMut.get(mut) || [];
+    const targets = onlySet ? allMutTargets.filter((t) => onlySet.has(t.id)) : allMutTargets;
     const targetIds = targets.map((t) => t.id);
     const targetSet = new Set(targetIds);
     const seenTargetIds = new Set();
@@ -125,9 +137,11 @@ export async function runProbes({
       continue;
     }
     const resolvedBaseUrl = baseUrl || spec.probeConfig?.m1?.baseUrl || null;
-    const cacheKey = `${specHash}::${mut}::${mut === "m1" ? resolvedBaseUrl || "none" : "std"}`;
+    const cacheKey = onlySet
+      ? `${specHash}::${mut}::only=${[...onlySet].sort().join(",")}::${mut === "m1" ? resolvedBaseUrl || "none" : "std"}`
+      : `${specHash}::${mut}::${mut === "m1" ? resolvedBaseUrl || "none" : "std"}`;
 
-    if (!noCache && cache[cacheKey]) {
+    if (!noCache && !onlySet && cache[cacheKey]) {
       mutationResults[mut] = { ...cache[cacheKey], cached: true };
       if (liveTracker) liveTracker.recordProbeMutation(mut, mutationResults[mut]);
       reportMutProgress({}, true);
@@ -385,8 +399,36 @@ export async function runProbes({
   }
 
   // Compute per-assertion falsifiability status (`declared` -> `proven` | `refuted`)
-  const assertionStatus = {};
+  // When running in `--only` mode, merge cleanly into the existing probes.json so untouched assertions stay intact.
+  const assertionStatus = existingProbes?.assertions ? structuredClone(existingProbes.assertions) : {};
+  const mergedMutations = existingProbes?.mutations ? structuredClone(existingProbes.mutations) : {};
+
+  if (onlySet) {
+    for (const id of onlySet) {
+      delete assertionStatus[id];
+    }
+  }
+
   for (const [mut, info] of Object.entries(mutationResults)) {
+    if (onlySet && mergedMutations[mut]?.status === "executed") {
+      const prevInfo = mergedMutations[mut];
+      const keep = (arr = []) => arr.filter((id) => !onlySet.has(id));
+      mergedMutations[mut] = {
+        ...prevInfo,
+        targetedAssertions: [...new Set([...keep(prevInfo.targetedAssertions), ...(info.targetedAssertions || [])])],
+        falsifiedAssertions: [...new Set([...keep(prevInfo.falsifiedAssertions), ...(info.falsifiedAssertions || [])])],
+        survivedAssertions: [...new Set([...keep(prevInfo.survivedAssertions), ...(info.survivedAssertions || [])])],
+        lastOnlyRun: {
+          onlyAssertionIds: [...onlySet],
+          durationMs: info.durationMs,
+          scenariosExecuted: info.scenariosExecuted,
+          scenariosTotal: info.scenariosTotal,
+        },
+      };
+    } else {
+      mergedMutations[mut] = info;
+    }
+
     if (info.status !== "executed") {
       for (const id of info.targetedAssertions || []) {
         assertionStatus[id] = {
@@ -421,7 +463,8 @@ export async function runProbes({
     probedAt: new Date().toISOString(),
     specId: spec.id,
     specHash,
-    mutations: mutationResults,
+    ...(onlySet ? { lastOnlyAssertionIds: [...onlySet] } : {}),
+    mutations: mergedMutations,
     assertions: assertionStatus,
     summary: {
       proven: Object.values(assertionStatus).filter((a) => a.falsifiability === "proven").length,
@@ -430,7 +473,6 @@ export async function runProbes({
     },
   };
 
-  const probesPath = join(outDir, "probes.json");
   writeFileSync(probesPath, `${JSON.stringify(probesReport, null, 2)}\n`);
 
   // Backfill report.json if present in outDir

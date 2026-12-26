@@ -26,6 +26,7 @@ import {
   probeVideoDurationMs,
   readActiveServerInfo,
   renderFastForwardBadgePng,
+  resolveExistingVideo,
   runProbes,
   sliceFromManifest,
   startLiveServer,
@@ -687,6 +688,93 @@ test("v2.3.2 preserves refuted->proven across re-run and tracks stageHistory loo
     assert.ok(html.includes("stageHistoryBar"));
     assert.ok(html.includes("shotFallback"));
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.4.1 probe --only merges targeted results and resolveExistingVideo falls back cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-v241-"));
+  const srv = http.createServer((_, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end('<!doctype html><html><body><div data-testid="a">Alpha</div><div data-testid="b">Beta</div></body></html>');
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+
+  try {
+    // 1. resolveExistingVideo falls back from deleted polished.mp4 -> recording.mp4 -> segments/main
+    writeFileSync(join(dir, "recording.mp4"), "fake");
+    const fb1 = resolveExistingVideo(dir, { videoFile: "polished.mp4", rawVideoFile: "recording.mp4" });
+    assert.equal(fb1.videoFile, "recording.mp4");
+    assert.equal(fb1.missing, false);
+    assert.ok(fb1.warning?.includes("polished.mp4"));
+
+    rmSync(join(dir, "recording.mp4"));
+    mkdirSync(join(dir, "segments/main"), { recursive: true });
+    writeFileSync(join(dir, "segments/main/seg_0001_000.mp4"), "fake");
+    writeFileSync(
+      join(dir, "segments/main/manifest.json"),
+      JSON.stringify({ segments: [{ file: "segments/main/seg_0001_000.mp4" }] }),
+    );
+    const fb2 = resolveExistingVideo(dir, { videoFile: "polished.mp4" });
+    assert.equal(fb2.videoFile, "segments/main/seg_0001_000.mp4");
+    assert.equal(fb2.missing, false);
+
+    // 2. probe --only merges cleanly into existing probes.json without clobbering untouched assertions
+    writeFileSync(
+      join(dir, "probes.json"),
+      JSON.stringify({
+        version: 2,
+        mutations: {
+          m3: {
+            mutation: "m3",
+            status: "executed",
+            targetedAssertions: ["A1"],
+            falsifiedAssertions: ["A1"],
+            survivedAssertions: [],
+          },
+        },
+        assertions: {
+          A1: { falsifiability: "proven", falsifiedBy: ["m3"] },
+        },
+        summary: { proven: 1, refuted: 0, declared: 0 },
+      }),
+    );
+
+    const spec = {
+      id: "spec-only",
+      title: "Targeted Probe Spec",
+      given: [{ action: "goto", url: `http://127.0.0.1:${port}/` }],
+      scenarios: [
+        {
+          id: "S1",
+          title: "It checks both elements",
+          steps: [
+            {
+              id: "S1.1",
+              expect: [
+                { id: "A1", kind: "dom", locator: { testId: "a" }, matcher: "textEquals", value: "Alpha", falsifiableBy: "m3" },
+                { id: "B2", kind: "dom", locator: { testId: "b" }, matcher: "textEquals", value: "Beta", falsifiableBy: "m3" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const { probes } = await runProbes({
+      spec,
+      specHash: "sha256:only",
+      outDir: dir,
+      onlyAssertionIds: ["B2"],
+    });
+    assert.equal(probes.assertions.A1.falsifiability, "proven");
+    assert.equal(probes.assertions.B2.falsifiability, "proven");
+    assert.equal(probes.summary.proven, 2);
+    assert.equal(probes.summary.refuted, 0);
+    assert.deepEqual(probes.lastOnlyAssertionIds, ["B2"]);
+  } finally {
+    srv.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

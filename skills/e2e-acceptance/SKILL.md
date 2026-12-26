@@ -95,6 +95,11 @@ $E2E_ACCEPT polish --dir /tmp/accept-run --idle-speed 4 --zoom 1.35 --max-zooms 
 
 If any assertion fails during `run` (`exit 1`) or survives mutation during `probe` (`refuted`), fix the app bug or tighten the vacuous assertion before claiming completion.
 
+Operational efficiency & artifact safety:
+- When tweaking only 1–2 assertions after a full probe, run `$E2E_ACCEPT probe --only A1,A2 --spec ... --out ...` (or narrow `--mutations m3`) to merge cleanly into `probes.json` in seconds — do **not** blindly pass `--no-cache` to re-run every mutation across the whole spec.
+- Do not delete `polished.mp4`, `recording.mp4`, `segments/`, or `supplementary/` during mid-session cleanup; use a fresh `--out` directory if starting over.
+- If you reassign an assertion from `m3` to `m1` to avoid a DOM timing flake, state the reason explicitly so the blind verifier can confirm the baseline genuinely lacks the behavior.
+
 ### 6. Independent Blind Verifier & Final Gate Judgment (`G5`, `G6`, `G8`)
 
 Run blind verification (see [verifier-and-polish.md](references/verifier-and-polish.md)):
