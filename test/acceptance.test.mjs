@@ -17,8 +17,10 @@ import {
   computeContractHash,
   concatFromManifest,
   createContract,
+  createDefaultOutDir,
   executeSpec,
   findFfmpeg,
+  getArtifactsRoot,
   isLiveEnabled,
   launchBrowser,
   listRegisteredRuns,
@@ -28,6 +30,7 @@ import {
   renderFastForwardBadgePng,
   resolveExistingVideo,
   runProbes,
+  saveRunArtifacts,
   sliceFromManifest,
   startLiveServer,
   validateContract,
@@ -776,6 +779,69 @@ test("v2.4.1 probe --only merges targeted results and resolveExistingVideo falls
   } finally {
     srv.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2.5 persistent artifacts default dir, save --zip exclusion, and Hub export.zip endpoint", async () => {
+  const prevArt = process.env.E2E_ACCEPT_ARTIFACTS_DIR;
+  const prevHome = process.env.E2E_ACCEPT_HOME;
+  const prevReg = process.env.E2E_LIVE_REGISTRY;
+  const home = mkdtempSync(join(tmpdir(), "e2e-v25-home-"));
+  const artRoot = join(home, "artifacts");
+  process.env.E2E_ACCEPT_HOME = home;
+  process.env.E2E_ACCEPT_ARTIFACTS_DIR = artRoot;
+  process.env.E2E_LIVE_REGISTRY = "1";
+
+  try {
+    assert.equal(getArtifactsRoot(), artRoot);
+    const outDir = createDefaultOutDir("demo-app");
+    assert.ok(outDir.startsWith(join(artRoot, "demo-app")));
+    mkdirSync(join(outDir, "shots"), { recursive: true });
+    mkdirSync(join(outDir, "segments/main"), { recursive: true });
+    writeFileSync(join(outDir, "report.html"), "<html>ok</html>");
+    writeFileSync(join(outDir, "polished.mp4"), "POLISHED");
+    writeFileSync(join(outDir, "recording.mp4"), "RAW");
+    writeFileSync(join(outDir, "shots/A1.png"), "PNG");
+    writeFileSync(join(outDir, "segments/main/seg_0001_000.mp4"), "SEG");
+
+    const live = new LiveProgressTracker(outDir, { enabled: true, title: "Persistent Export Run", repo: "demo-app" });
+
+    // 1. Lean zip export excludes raw video & segments by default
+    const savedZip = saveRunArtifacts({ dir: outDir, to: join(home, "out.zip"), zip: true });
+    assert.equal(savedZip.mode, "zip");
+    assert.equal(savedZip.excludedSegments, true);
+    assert.equal(existsSync(savedZip.outputPath), true);
+    assert.ok(savedZip.archiveBytes > 22);
+
+    // Verify PK magic signature
+    const buf = readFileSync(savedZip.outputPath);
+    assert.deepEqual([...buf.subarray(0, 2)], [0x50, 0x4b]);
+
+    // 2. Hub serves /runs/<runId>/export.zip cleanly and renders Copy/Reveal/Export actions
+    const hub = await startLiveServer({ port: 0, useServerFile: false });
+    try {
+      const zipRes = await fetch(`${hub.url}runs/${live.runId}/export.zip`);
+      assert.equal(zipRes.status, 200);
+      assert.equal(zipRes.headers.get("content-type"), "application/zip");
+      const dl = Buffer.from(await zipRes.arrayBuffer());
+      assert.deepEqual([...dl.subarray(0, 2)], [0x50, 0x4b]);
+
+      const hubHtml = await (await fetch(hub.url)).text();
+      assert.ok(hubHtml.includes("Export .zip") && hubHtml.includes("Copy path") && hubHtml.includes("Reveal"));
+
+      const detailHtml = await (await fetch(`${hub.url}runs/${live.runId}/live-report.html`)).text();
+      assert.ok(detailHtml.includes("exportZipBtn") && detailHtml.includes("revealBtn") && detailHtml.includes("copyPathBtn"));
+    } finally {
+      await new Promise((r) => hub.server.close(r));
+    }
+  } finally {
+    if (prevArt === undefined) delete process.env.E2E_ACCEPT_ARTIFACTS_DIR;
+    else process.env.E2E_ACCEPT_ARTIFACTS_DIR = prevArt;
+    if (prevHome === undefined) delete process.env.E2E_ACCEPT_HOME;
+    else process.env.E2E_ACCEPT_HOME = prevHome;
+    if (prevReg === undefined) delete process.env.E2E_LIVE_REGISTRY;
+    else process.env.E2E_LIVE_REGISTRY = prevReg;
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

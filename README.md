@@ -209,6 +209,7 @@ e2e-accept verifier --dir /tmp/acc --mode bundle   # or --mode api with E2E_VERI
 e2e-accept judge    --dir /tmp/acc                 # exits 0=PASS, 1=FAIL, 2=INCONCLUSIVE
 e2e-accept progress --serve                        # live Multi-Run Hub (all concurrent runs; no --dir needed)
 e2e-accept progress --list                         # terminal summary of active & recent runs
+e2e-accept save     --dir <outDir> --zip           # archive evidence (also works for legacy /tmp runs)
 
 # Or run the entire pipeline in one command
 e2e-accept verify-all --spec /tmp/acc/scenario.spec.mjs --contract /tmp/acc/contract.json --out /tmp/acc --polish

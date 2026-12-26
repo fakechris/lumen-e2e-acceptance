@@ -41,6 +41,18 @@ $E2E_ACCEPT progress --list
 
 If any CLI command outputs `liveUrl` (an active local Hub server is running), share that URL with the user. Recording defaults to crash-resilient **segmented `page.screencast` MP4 chunks** (`segments/<surface>/` + `manifest.json`, 10s chunks, real-clock paced, auto-restarting FFmpeg with gap tracking if killed; `--record-mode legacy` opts back into `context.recordVideo`). Click any **Scenarios & Todo** item in `live-report.html` to open its live-updating detail drawer (keeps updating in the background without closing), and watch finalized 10s video segments as they arrive.
 
+## Durable Artifact Storage & Export (Default Persistent)
+
+Keep ephemeral isolated app runtime (temp DB/home/ports) inside `mktemp -d`, **not** your acceptance evidence. When `--out` is omitted on `contract`/`run`/`verify-all`, artifacts are stored persistently under `~/.e2e-acceptance/artifacts/<repo>/<timestamp>-<short>/` (override via `E2E_ACCEPT_ARTIFACTS_DIR` or `--out`). Use an explicit persistent directory (never `/tmp/accept-run` when the user may want to keep or revisit reports):
+
+```bash
+OUT="$HOME/.e2e-acceptance/artifacts/$(basename "$PWD")/$(date +%Y%m%d-%H%M%S)"
+# Save or zip any finished run (also works for legacy /tmp runs):
+$E2E_ACCEPT save --dir "$OUT" --zip
+```
+
+In the Live Hub and `live-report.html`, users can click **Copy path**, **Reveal folder** (loopback Finder/file-manager open), or **Export .zip** directly.
+
 ## 6-Stage Acceptance Workflow
 
 ### 1. Toolchain Check & Isolated App Startup

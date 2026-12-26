@@ -83,7 +83,9 @@ export {
   LiveProgressTracker,
   clearServerInfo,
   computeRunId,
+  createDefaultOutDir,
   findRegisteredRun,
+  getArtifactsRoot,
   getLiveUrlForRun,
   getRegistryRoot,
   getRunsDir,
@@ -97,6 +99,13 @@ export {
   startLiveServer,
   writeServerInfo,
 } from "./live.mjs";
+
+export {
+  collectArchiveFiles,
+  createTempZipArchive,
+  revealFolderInOs,
+  saveRunArtifacts,
+} from "./archive.mjs";
 
 export {
   SegmentedScreencastRecorder,
