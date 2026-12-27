@@ -124,11 +124,11 @@ npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 
 ## 使用示例：直接用自然语言指挥 Agent
 
-安装后，当你提出合入前 UI 验收、端到端录屏证明或回归核验时，Agent 会自动按六阶段门禁工作流执行：
+安装后，当你提出合入前 UI 验收、端到端录屏证明或回归核验时，Agent 会自动按七阶段门禁工作流执行：
 
 | 你对 Agent 说 | `e2e-acceptance` 自动执行 |
 | :--- | :--- |
-| *「合入前帮我给当前分支跑一遍完整的真实 UI E2E 验收并出报告」* | 在 `mktemp -d` 独立端口拉起隔离实例 → 从需求与 `git diff` 冻结 `contract.json` → `recon` 无录制摸清选择器 → 执行声明式 `scenario.spec.mjs` → `probe` 变异反证 → `polish` 视频快进精修 → 拉起盲审 Subagent → 产出 `report.html`。 |
+| *「合入前帮我给当前分支跑一遍完整的真实 UI E2E 验收并出报告」* | 在 `mktemp -d` 独立端口拉起隔离实例 → 从需求与 `git diff` 冻结 `contract.json` → `recon` 无录制摸清选择器 → 执行声明式 `scenario.spec.mjs` → `probe` 变异反证 → `polish` 视频快进精修 → 独立随机游走并核对状态、故障恢复与缺陷复现 → 拉起盲审 Subagent → 产出 `report.html`。 |
 | *「验收表单改造：包括刷新持久化、空列表态和接口 500 报错恢复」* | 在 `G4` 维度门禁中强制要求 `happy`、`persistence`、`empty`、`error` 与 `integrity` 五个维度全覆盖；漏测任一维度直接判 `INCONCLUSIVE`（退出码 `2`）。 |
 | *「录一下 OAuth 弹窗登录链路，注意把页面上的密钥脱敏」* | 同时录制 `main` 与 `popup-1` 多窗口视频，对 `[data-redact]` / 密码框实时打上 `#111318` 遮罩，跑 `privacy.secretAbsent` 扫描泄露，并将长等待自动 `4x` 加速。 |
 | *「修掉刚才验收发现的红段 bug，证明回归已修复」* | 在**同一冻结 `contractHash`** 下带 `--prev-report` 全量重跑，在 `report.html` 的 **History** 标签页生成逐断言 `红 → 绿` 对比证据。 |
@@ -149,16 +149,22 @@ npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 
 ---
 
-## 六阶段流水线与八道强制门禁
+## 七阶段验收流程
+
+完整验收分五层。先用 BDD 核对明确需求，再默认由 3 个独立子代理各自驱动真实浏览器，根据界面随机选择相关操作，不提供已有用例。随后按环境核对 UI、API、SQL 和重启后的状态，验证断库、拒写、慢网络和并发冲突下的恢复，最后用种子和操作轨迹复现缺陷、验证修复。
+
+宿主将探索证据写入 `walks/summary.md`。下图按执行环节展开。`judge` 和 `verify-all` 只裁决 CLI 门禁。确认的未修复缺陷使整体验收失败，缺少适用证据时不能判通过。
+
 
 ```text
-[0] contract ──(G0 冻结 SHA-256)────► contract.json（16 维策略表 + 30 条防漏清单）
-[1] plan     ──(G1 静态语法/覆盖检查)► scenario.spec.mjs（拦截 evaluate/route/布尔 passed）
-[2] recon    ──(不录制自由探索)─────► recon.json（探测 testId、交互角色、XHR/fetch 路由）
-[3] run      ──(G2/G4/G7 强制取证)──► recording.mp4 + report.json + shots/ + dom/ + net/ + failures/
-[4] probe    ──(G3 变异可证伪验证)──► probes.json（m1..m4：declared → proven | refuted）
-[5] polish   ──(自研原生 FFmpeg)────► polished.mp4（4x 闲置快进 + 焦点缩放 + #111318 色度安全脱敏）
-[6] verifier + judge ─(G5/G6/G8)────► verdict.json + 单文件离线交互报告 report.html
+contract ──(G0 冻结 SHA-256)────► contract.json（16 维策略表 + 30 条防漏清单）
+recon    ──(不录制自由探索)─────► recon.json（探测 testId、交互角色、XHR/fetch 路由）
+plan     ──(G1 静态语法/覆盖检查)► scenario.spec.mjs（拦截 evaluate/route/布尔 passed）
+run      ──(G2/G4/G7 强制取证)──► recording.mp4 + report.json + shots/ + dom/ + net/ + failures/
+probe    ──(G3 变异可证伪验证)──► probes.json（m1..m4：declared → proven | refuted）
+polish   ──(自研原生 FFmpeg)────► polished.mp4（4x 闲置快进 + 焦点缩放 + #111318 色度安全脱敏）
+宿主随机游走与交叉验证 ─────────► walks/summary.md + 操作轨迹
+verifier + judge ─(G5/G6/G8)────► verdict.json + 单文件离线交互报告 report.html
 ```
 
 | 门禁 | 判定规则 | 不满足时后果 |
@@ -181,9 +187,10 @@ npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 
 | 文件 | 用途说明 |
 | :--- | :--- |
-| [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Skill 主入口：隔离红线、六阶段标准工作流与汇报契约。 |
+| [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Skill 主入口：隔离红线、七阶段标准工作流与汇报契约。 |
 | [`references/contract-and-checklist.md`](./skills/e2e-acceptance/references/contract-and-checklist.md) | `contract.json` v2 结构、16 维策略触发规则与 30 条防漏场景清单。 |
 | [`references/spec-dsl-and-matchers.md`](./skills/e2e-acceptance/references/spec-dsl-and-matchers.md) | 声明式动作白名单、定位器、7 类取证断言、`raw` 逃生舱与 `m1..m4` 变异说明。 |
+| [`references/functional-walk.md`](./skills/e2e-acceptance/references/functional-walk.md) | 独立探索、数据一致性、故障恢复与回归协议。 |
 | [`references/verifier-and-polish.md`](./skills/e2e-acceptance/references/verifier-and-polish.md) | 零 Key 宿主 Subagent 盲审协议、CI API 盲审配置与内置 FFmpeg 视频精修参数。 |
 
 ---
