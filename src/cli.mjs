@@ -27,6 +27,7 @@ import {
   loadContract,
   saveContract,
 } from "./contract.mjs";
+import { installSkill } from "./install-skill.mjs";
 import { adjudicate } from "./gates.mjs";
 import {
   DEFAULT_STALE_MS,
@@ -107,6 +108,27 @@ function parseOptionalNumber(val, fallback) {
 
 export async function runCli(argv) {
   const { cmd, positionals, flags, multiFlags } = parseArgs(argv);
+
+  if (cmd === "install-skill") {
+    const usage = "e2e-accept install-skill [--dry-run] [--dir <skills-directory>]";
+    if (flags.help) return console.log(usage);
+    if (positionals.length || Object.keys(flags).some(k => !["dir", "dry-run"].includes(k)) ||
+        (flags.dir !== undefined && (typeof flags.dir !== "string" || !flags.dir.trim())) ||
+        (multiFlags.dir?.length ?? 0) > 1 || (flags["dry-run"] ?? true) !== true) {
+      console.error(usage);
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const report = installSkill({ dir: flags.dir, dryRun: flags["dry-run"] });
+      printJson(report);
+      if (report.results.some(item => item.error)) process.exitCode = 1;
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
 
   if (cmd === "doctor") {
     const status = await runDoctor();
@@ -945,6 +967,7 @@ export async function runCli(argv) {
   console.log(`@lumenopen/e2e-acceptance v2.3 CLI (e2e-accept)
 
 6-Stage Anti-Slacking E2E Acceptance Pipeline:
+  e2e-accept install-skill [--dry-run] [--dir <skills-directory>]
   e2e-accept doctor
   e2e-accept contract   --request "<requirements>" [--cwd <repo>] [--pr <n>] --out <dir>
   e2e-accept plan       --contract <dir>/contract.json [--recon <dir>/recon.json] --out <dir>
