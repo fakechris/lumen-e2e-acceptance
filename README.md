@@ -124,10 +124,11 @@ npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 
 ## Usage: Talk to Your Agent Naturally
 
-Once installed, the `e2e-acceptance` skill triggers automatically when you ask for visual, end-to-end, or pre-merge UI verification:
+User Journey Mode is off by default and requires an explicit user request to run it. BDD, full acceptance, random walks and no-fixture constraints never trigger it automatically. When both modes are explicitly requested, run and report them independently.
 
 | You say | What `e2e-acceptance` does |
 | :--- | :--- |
+| *"Run User Journey Mode from a clean install without fixtures. Have an admin and a new member finish their first assignment and resume it later. Mock mail and model services if needed."* | Operators act on goals using only the visible UI. The recipient needs an actual invitation. A separate verifier checks state read-only. The host records simulated boundaries, blockers and a scoped verdict in `journeys/summary.md`. |
 | *"Run full E2E acceptance on my branch before we merge"* | Boots an isolated temp app instance, freezes `contract.json` from your prompt + `git diff`, runs `recon`, executes declarative `scenario.spec.mjs`, proves assertions with `probe`, polishes the video, explores independently, checks consistency, recovery and regression, runs a blind verifier subagent, and hands you `report.html`. |
 | *"Verify the checkout flow including reload persistence, empty cart, and 500 error recovery"* | Enforces `happy`, `persistence`, `empty`, `error`, and `integrity` dimensions in Gate `G4`; fails adjudication (`INCONCLUSIVE`, exit `2`) if any required dimension is skipped. |
 | *"Record an acceptance report for this OAuth popup login and redact tokens"* | Tracks `main` + `popup-1` surfaces simultaneously, masks `[data-redact]` / password inputs with `#111318`, scans DOM/URL/console via `privacy.secretAbsent`, and fast-forwards slow callbacks `4x`. |
@@ -190,6 +191,7 @@ Following progressive-disclosure skill design, core routing and hard boundaries 
 | [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Main skill entrypoint: hard isolation rules, 7-stage workflow, and reporting contract. |
 | [`references/contract-and-checklist.md`](./skills/e2e-acceptance/references/contract-and-checklist.md) | `contract.json` v2 schema, 16-dimension policy table, and 30-scenario anti-omission checklist. |
 | [`references/spec-dsl-and-matchers.md`](./skills/e2e-acceptance/references/spec-dsl-and-matchers.md) | Declarative actions, scoped locators, 7 expectation kinds (`dom`, `net`, `integrity`, `state`, `a11y`, `privacy`, `perf`), `raw` escape hatch, and `m1..m4` mutations. |
+| [`references/user-journey.md`](./skills/e2e-acceptance/references/user-journey.md) | Host-run user journeys, role handoffs, simulation boundaries and independent verification. |
 | [`references/functional-walk.md`](./skills/e2e-acceptance/references/functional-walk.md) | Independent exploration, state consistency, recovery and replay protocol. |
 | [`references/verifier-and-polish.md`](./skills/e2e-acceptance/references/verifier-and-polish.md) | Zero-key host subagent blind review protocol, CI OpenAI-compatible API mode, and native FFmpeg video polish options. |
 

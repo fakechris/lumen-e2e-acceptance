@@ -1,11 +1,19 @@
 ---
 name: e2e-acceptance
-description: "Run evidence-gated real-UI E2E acceptance with independent functional random walks, consistency and recovery checks, annotated video, mutation falsifiability probes, blind review, and an interactive HTML report. Use before merging, releasing, or signing off user-facing UI changes."
+description: "Run full real-UI E2E acceptance with independent functional random walks, consistency and recovery checks, annotated video, mutation falsifiability probes, blind review, and an interactive HTML report. Use before merging, releasing, or signing off user-facing UI changes. Separate user journey mode is off by default and requires an explicit user request."
 ---
 
 # Real-UI E2E Acceptance (v2)
 
 Verify user-facing behavior end-to-end on a real isolated application instance with structural anti-slacking gates: frozen requirement contracts, declarative evidence-backed expectations, negative-control mutation probes, blind verification, self-contained FFmpeg video post-production, and a dual-layer interactive HTML report.
+
+## Choose the mode before recon or setup
+
+- **Default** — Follow the requested BDD or standard acceptance scope. Full acceptance includes functional random walks. Never load or run user journey mode automatically, require its artifacts or count its absence as a gap.
+- **User journey mode is off by default.** Only enable it when the user explicitly asks to run that mode for this task (e.g. “启用用户旅程模式” or “run User Journey Mode”). A mention, a question, or constraints such as “像真实用户一样”, “无种子数据”, onboarding or mock services do not activate it. Honor those constraints within the requested workflow.
+- **Explicit opt-in** — Run [user-journey.md](references/user-journey.md) alone. Do not start BDD automatically. Only if the user explicitly requests both, execute each independently with separate environments, artifacts and verdicts.
+
+Journey-only is a host workflow. Apply isolation, privacy, external boundaries and durable storage below. Freeze goals in `journeys/scope.md`, follow the journey protocol and return `journeys/summary.md` with its scoped verdict. Stop there. CLI contracts, BDD, mutation probes, seeded walks and CLI verdicts belong to full acceptance. There is no journey CLI flag.
 
 ## CLI Resolution
 
@@ -17,7 +25,7 @@ Use the first command available below and assign it to `E2E_ACCEPT` for all subs
 
 Do **not** fall back to legacy v1 `tools/e2e-acceptance` scripts found in other repositories — they lack v2 contracts, mutation probes, and gates.
 
-## Hard Rules
+## Full Acceptance Rules
 
 1. **Isolate the runtime environment.** Start the application under a fresh temporary directory (`mktemp -d`), dedicated storage/database/profile variables, and an unused loopback port. Never touch the user's live data directory, production database, or active session.
 2. **Test the real path.** Run the real server, real database migrations, and real provider integrations whenever local/staging credentials exist. Never stub or monkey-patch the core behavior under test just to get a green recording.
@@ -139,7 +147,7 @@ $E2E_ACCEPT judge --dir /tmp/accept-run
 
 *(For quick local iteration on trivial tweaks where `INCONCLUSIVE` is acceptable, pass `--profile quick` to `run` and `judge`.)*
 
-## Reporting Format
+## Full Acceptance Reporting Format
 
 Give an **overall** result alongside the **CLI** verdict. `judge`, `verify-all` and `report.html` do not evaluate the host walks. Never edit their verdicts. Overall FAIL if the CLI fails or any confirmed defect remains. Otherwise INCONCLUSIVE if the CLI is inconclusive, required exploration is missing, or applicable checks, suspected issues or recovery remain unresolved. PASS only with CLI PASS and evidence for all applicable layers.
 

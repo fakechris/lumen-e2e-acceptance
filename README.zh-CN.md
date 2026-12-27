@@ -124,10 +124,11 @@ npx @lumenopen/e2e-acceptance smoke --out /tmp/e2e-smoke
 
 ## 使用示例：直接用自然语言指挥 Agent
 
-安装后，当你提出合入前 UI 验收、端到端录屏证明或回归核验时，Agent 会自动按七阶段门禁工作流执行：
+用户旅程模式默认关闭，只有用户明确要求运行该模式才启用。BDD、完整验收、随机游走以及“无种子数据”等条件均不会自动触发。明确要求两种模式时，分别执行、分别报告。
 
 | 你对 Agent 说 | `e2e-acceptance` 自动执行 |
 | :--- | :--- |
+| *「用用户旅程模式，从全新安装开始，不预置数据。让管理员和新成员一起完成第一份工作，第二次打开还能继续。允许模拟邮件和模型服务。」* | 操作代理只拿业务目标，自主看界面操作。成员必须收到实际邀请，独立验证员只读核对数据。宿主在 `journeys/summary.md` 标明模拟范围、受阻环节和旅程结论。 |
 | *「合入前帮我给当前分支跑一遍完整的真实 UI E2E 验收并出报告」* | 在 `mktemp -d` 独立端口拉起隔离实例 → 从需求与 `git diff` 冻结 `contract.json` → `recon` 无录制摸清选择器 → 执行声明式 `scenario.spec.mjs` → `probe` 变异反证 → `polish` 视频快进精修 → 独立随机游走并核对状态、故障恢复与缺陷复现 → 拉起盲审 Subagent → 产出 `report.html`。 |
 | *「验收表单改造：包括刷新持久化、空列表态和接口 500 报错恢复」* | 在 `G4` 维度门禁中强制要求 `happy`、`persistence`、`empty`、`error` 与 `integrity` 五个维度全覆盖；漏测任一维度直接判 `INCONCLUSIVE`（退出码 `2`）。 |
 | *「录一下 OAuth 弹窗登录链路，注意把页面上的密钥脱敏」* | 同时录制 `main` 与 `popup-1` 多窗口视频，对 `[data-redact]` / 密码框实时打上 `#111318` 遮罩，跑 `privacy.secretAbsent` 扫描泄露，并将长等待自动 `4x` 加速。 |
@@ -190,6 +191,7 @@ verifier + judge ─(G5/G6/G8)────► verdict.json + 单文件离线交�
 | [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Skill 主入口：隔离红线、七阶段标准工作流与汇报契约。 |
 | [`references/contract-and-checklist.md`](./skills/e2e-acceptance/references/contract-and-checklist.md) | `contract.json` v2 结构、16 维策略触发规则与 30 条防漏场景清单。 |
 | [`references/spec-dsl-and-matchers.md`](./skills/e2e-acceptance/references/spec-dsl-and-matchers.md) | 声明式动作白名单、定位器、7 类取证断言、`raw` 逃生舱与 `m1..m4` 变异说明。 |
+| [`references/user-journey.md`](./skills/e2e-acceptance/references/user-journey.md) | 用户旅程模式，包含角色交接、模拟边界和独立核验。 |
 | [`references/functional-walk.md`](./skills/e2e-acceptance/references/functional-walk.md) | 独立探索、数据一致性、故障恢复与回归协议。 |
 | [`references/verifier-and-polish.md`](./skills/e2e-acceptance/references/verifier-and-polish.md) | 零 Key 宿主 Subagent 盲审协议、CI API 盲审配置与内置 FFmpeg 视频精修参数。 |
 
