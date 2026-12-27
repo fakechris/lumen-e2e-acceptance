@@ -128,7 +128,7 @@ Once installed, the `e2e-acceptance` skill triggers automatically when you ask f
 
 | You say | What `e2e-acceptance` does |
 | :--- | :--- |
-| *"Run full E2E acceptance on my branch before we merge"* | Boots an isolated temp app instance, freezes `contract.json` from your prompt + `git diff`, runs `recon`, executes declarative `scenario.spec.mjs`, proves assertions with `probe`, polishes the video, runs a blind verifier subagent, and hands you `report.html`. |
+| *"Run full E2E acceptance on my branch before we merge"* | Boots an isolated temp app instance, freezes `contract.json` from your prompt + `git diff`, runs `recon`, executes declarative `scenario.spec.mjs`, proves assertions with `probe`, polishes the video, explores independently, checks consistency, recovery and regression, runs a blind verifier subagent, and hands you `report.html`. |
 | *"Verify the checkout flow including reload persistence, empty cart, and 500 error recovery"* | Enforces `happy`, `persistence`, `empty`, `error`, and `integrity` dimensions in Gate `G4`; fails adjudication (`INCONCLUSIVE`, exit `2`) if any required dimension is skipped. |
 | *"Record an acceptance report for this OAuth popup login and redact tokens"* | Tracks `main` + `popup-1` surfaces simultaneously, masks `[data-redact]` / password inputs with `#111318`, scans DOM/URL/console via `privacy.secretAbsent`, and fast-forwards slow callbacks `4x`. |
 | *"Fix the failing assertion and prove the regression is gone"* | Re-runs the full frozen `contractHash` against `--prev-report`, showing `red → green` transitions in the **History** tab of `report.html`. |
@@ -149,16 +149,22 @@ When an LLM writes imperative browser checks under context pressure, **"test 3 e
 
 ---
 
-## Architecture: 6-Stage Pipeline & 8 Gates
+## Seven-stage acceptance workflow
+
+Full acceptance has five layers. Start with requirement BDD. By default three independent subagents drive separate real browsers and choose related actions from the live UI without seeing the scenarios. Compare UI, API, SQL and post-restart state per applicable environment. Exercise recovery from outages, rejected writes, slow networks and conflicts. Reproduce defects and verify fixes with seeds and action traces.
+
+The host saves exploration evidence in `walks/summary.md`. The steps below show individual operations. `judge` and `verify-all` only adjudicate CLI gates. Confirmed open defects fail overall acceptance and missing applicable evidence prevents a pass.
+
 
 ```text
-[0] contract ──(G0 Frozen SHA-256)──► contract.json (16-dim policy + 30-item checklist)
-[1] plan     ──(G1 Static AST/DSL)──► scenario.spec.mjs (blocks evaluate/route/boolean passed)
-[2] recon    ──(Unrecorded)─────────► recon.json (discovers testIds, roles, XHR/fetch routes)
-[3] run      ──(G2/G4/G7 Evidence)──► recording.mp4 + report.json + shots/ + dom/ + net/ + failures/
-[4] probe    ──(G3 Falsifiability)──► probes.json (m1..m4: declared → proven | refuted)
-[5] polish   ──(Native FFmpeg)──────► polished.mp4 (4x idle speedup + zoom + #111318 redactions)
-[6] verifier + judge ─(G5/G6/G8)────► verdict.json + offline interactive report.html
+contract ──(G0 Frozen SHA-256)──► contract.json (16-dim policy + 30-item checklist)
+recon    ──(Unrecorded)─────────► recon.json (discovers testIds, roles, XHR/fetch routes)
+plan     ──(G1 Static AST/DSL)──► scenario.spec.mjs (blocks evaluate/route/boolean passed)
+run      ──(G2/G4/G7 Evidence)──► recording.mp4 + report.json + shots/ + dom/ + net/ + failures/
+probe    ──(G3 Falsifiability)──► probes.json (m1..m4: declared → proven | refuted)
+polish   ──(Native FFmpeg)──────► polished.mp4 (4x idle speedup + zoom + #111318 redactions)
+host exploration & checks ──────► walks/summary.md + traces
+verifier + judge ─(G5/G6/G8)────► verdict.json + offline interactive report.html
 ```
 
 | Gate | Rule Enforced | If Unsatisfied |
@@ -181,9 +187,10 @@ Following progressive-disclosure skill design, core routing and hard boundaries 
 
 | File | Description |
 | :--- | :--- |
-| [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Main skill entrypoint: hard isolation rules, 6-stage workflow, and reporting contract. |
+| [`skills/e2e-acceptance/SKILL.md`](./skills/e2e-acceptance/SKILL.md) | Main skill entrypoint: hard isolation rules, 7-stage workflow, and reporting contract. |
 | [`references/contract-and-checklist.md`](./skills/e2e-acceptance/references/contract-and-checklist.md) | `contract.json` v2 schema, 16-dimension policy table, and 30-scenario anti-omission checklist. |
 | [`references/spec-dsl-and-matchers.md`](./skills/e2e-acceptance/references/spec-dsl-and-matchers.md) | Declarative actions, scoped locators, 7 expectation kinds (`dom`, `net`, `integrity`, `state`, `a11y`, `privacy`, `perf`), `raw` escape hatch, and `m1..m4` mutations. |
+| [`references/functional-walk.md`](./skills/e2e-acceptance/references/functional-walk.md) | Independent exploration, state consistency, recovery and replay protocol. |
 | [`references/verifier-and-polish.md`](./skills/e2e-acceptance/references/verifier-and-polish.md) | Zero-key host subagent blind review protocol, CI OpenAI-compatible API mode, and native FFmpeg video polish options. |
 
 ---
