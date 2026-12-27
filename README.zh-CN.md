@@ -63,17 +63,25 @@
 
 ---
 
-### 方式一：`skills` CLI 一键安装（推荐）
+### 方式一：全局 npm 安装，CLI 和 Skill 一起升级（推荐）
+
+```bash
+npm install -g @lumenopen/e2e-acceptance@latest
+e2e-accept install-skill --dry-run
+e2e-accept install-skill
+```
+
+首次安装或从独立副本迁移时，先预览目标，确认后执行第三条命令。安装器会在已有的 `~/.skills`、`~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`、`~/.cursor/skills`、`~/.openclaw/skills` 下创建指向当前 npm 包的 `e2e-acceptance` 目录链接。共享目录按实际路径去重。没有上述目录时使用 `~/.agents/skills`。
+
+只想更新一个目录时，把第三条命令换成 `e2e-accept install-skill --dir "$HOME/.skills"`。参数是存放各个 Skill 的父目录。原有目录或旧链接会先移到 `~/.skill-backups/`，具体位置见输出的 `backup`。旧链接只备份链接本身。重复执行会跳过正确的链接。恢复时先确认目标仍是本命令创建的链接，再移除该链接，将备份移回原位。
+
+**以后升级只需第一条命令**，前提是仍使用同一 npm 全局安装路径。切换 nvm 的 Node 版本或更换全局安装路径后，重新安装并运行 `install-skill`。不要从临时 npx 缓存建立链接。更新后重新打开 Agent 会话加载新规则。独立复制的 Skill、项目级安装和插件市场版本仍由各自的渠道更新。
+
+### 方式二：使用 skills CLI 单独安装
 
 ```bash
 npx skills add fakechris/lumen-e2e-acceptance
 ```
-
-### 方式二：复制一句话发给你的 Coding Agent
-
-把下面这段话直接粘贴给 **Claude Code、Codex、Antigravity、Cursor 或 OpenClaw**，Agent 会自动完成安装与环境自检：
-
-> 安装 `lumen-e2e-acceptance`：执行 `git clone --depth 1 https://github.com/fakechris/lumen-e2e-acceptance.git ~/.lumen-e2e-acceptance && cd ~/.lumen-e2e-acceptance && npm install && mkdir -p ~/.skills && ln -sfn ~/.lumen-e2e-acceptance/skills/e2e-acceptance ~/.skills/e2e-acceptance && node ./bin/e2e-accept.mjs doctor` 完成本地浏览器与 FFmpeg 工具链自检。
 
 ### 方式三：按宿主安装 Plugin / Skill
 
@@ -201,6 +209,7 @@ verifier + judge ─(G5/G6/G8)────► verdict.json + 单文件离线交�
 
 ```bash
 # 1. 检查 Node >= 22、playwright-core、Chromium 与 FFmpeg 滤镜支持
+e2e-accept install-skill [--dry-run] [--dir <skills-directory>]
 e2e-accept doctor
 
 # 2. 运行内置「防偷懒元测试 + 全链路录屏/反证/精修冒烟自检」

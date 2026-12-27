@@ -63,17 +63,25 @@ Injected automatically during recording: top-left requirement HUD (`R3 · S3 (3/
 
 ---
 
-### Option 1: `skills` CLI (Recommended)
+### Option 1: Global npm install with linked skill updates (recommended)
+
+```bash
+npm install -g @lumenopen/e2e-acceptance@latest
+e2e-accept install-skill --dry-run
+e2e-accept install-skill
+```
+
+On first install or migration, preview the targets before running the third command. It links `e2e-acceptance` to the skill bundled with the running package in each existing root among `~/.skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`, `~/.cursor/skills` and `~/.openclaw/skills`. Shared roots are deduplicated by real path. With no detected roots it uses `~/.agents/skills`.
+
+To limit installation to one root, replace the third command with `e2e-accept install-skill --dir "$HOME/.skills"`. Supply the parent containing your skills. Existing directories or links move to `~/.skill-backups/` first. See `backup` in the output. A previous link is saved as a link. Correct links are left alone. To restore, verify the destination is still the installed link, remove only that link and move the backup back into place.
+
+**For future updates repeat only the first command** while the global npm path stays the same. After switching nvm Node versions or global prefixes, install again and rerun `install-skill`. Avoid linking temporary npx installs. Open a fresh agent session to load updated instructions. Independent copies, project installs and marketplace plugins retain their own update channels.
+
+### Option 2: Standalone installation via the skills CLI
 
 ```bash
 npx skills add fakechris/lumen-e2e-acceptance
 ```
-
-### Option 2: Paste Straight into Your Coding Agent
-
-Copy and paste this prompt into **Claude Code, Codex, Antigravity, Cursor, or OpenClaw**:
-
-> Install `lumen-e2e-acceptance`: run `git clone --depth 1 https://github.com/fakechris/lumen-e2e-acceptance.git ~/.lumen-e2e-acceptance && cd ~/.lumen-e2e-acceptance && npm install && mkdir -p ~/.skills && ln -sfn ~/.lumen-e2e-acceptance/skills/e2e-acceptance ~/.skills/e2e-acceptance && node ./bin/e2e-accept.mjs doctor` to verify the local browser and FFmpeg toolchain.
 
 ### Option 3: Host-Specific Plugin / Skill Setup
 
@@ -201,6 +209,7 @@ Following progressive-disclosure skill design, core routing and hard boundaries 
 
 ```bash
 # Check Node >= 22, playwright-core, Chromium binary, and FFmpeg filters
+e2e-accept install-skill [--dry-run] [--dir <skills-directory>]
 e2e-accept doctor
 
 # Run built-in anti-slacking meta-tests + full hermetic E2E pipeline smoke check
